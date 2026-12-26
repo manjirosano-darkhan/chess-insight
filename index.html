@@ -5,7 +5,7 @@
 <title>Chess Insight – анализ шахматных партий</title>
 <meta name="description" content="Бесплатный анализ шахматных партий: Stockfish прямо на телефоне, 13 категорий ходов, дебютная теория, импорт с Chess.com и Lichess.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.chess.com https://lichess.org; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.chess.com https://lichess.org https://ffproxpsvbgyhczexjfs.supabase.co; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#1E2023">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -33,6 +33,7 @@
   <section id="view-openings" hidden></section>
   <section id="view-stats" hidden></section>
   <section id="view-settings" hidden></section>
+  <section id="view-admin" hidden></section>
 </main>
 <div id="toast" role="status" aria-live="polite"></div>
 <noscript>Для работы нужен JavaScript.</noscript>
