@@ -4,6 +4,8 @@ import { Openings } from './openings.js';
 import { EnginePool } from './engine.js';
 import { exportPgn, gameSource, parsePgn, store } from './games.js';
 import { Board, THEMES, badge, graphSvg } from './board.js';
+import { cloud } from './cloud.js';
+import { account, admin } from './account.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -31,9 +33,9 @@ let openings, view = 'games';
 function show(name) {
   view = name;
   document.querySelectorAll('main > section').forEach(s => { s.hidden = s.id !== `view-${name}`; });
-  document.querySelectorAll('#nav button').forEach(b => b.dataset.view === name ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  document.querySelectorAll('#nav button').forEach(b => b.dataset.view === (name === 'admin' ? 'settings' : name) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   scrollTo(0, 0);
-  ({ games: () => games.history(), analysis: () => analysis.refresh(false), openings: () => explorer.render(), stats: () => stats.render(), settings: () => options.render() })[name]();
+  ({ games: () => games.history(), analysis: () => analysis.refresh(false), openings: () => explorer.render(), stats: () => stats.render(), settings: () => options.render(), admin: () => admin.render() })[name]();
 }
 $('#nav').onclick = e => { const b = e.target.closest('button'); if (b) show(b.dataset.view); };
 
@@ -172,7 +174,7 @@ const games = {
       return `<button class="item" data-id="${esc(g.id)}"><span class="res ${outcome(g)}"></span><span class="grow"><span class="ellipsis" style="display:block">${players(g)}</span>
         <span class="muted small ellipsis" style="display:block">${esc(g.result)} · ${esc(g.date || 'без даты')}${g.summary?.opening ? ` · ${esc(g.summary.opening)}` : ''}</span></span>
         <span class="small" style="text-align:right">${a && a.black !== null ? `${a.white.toFixed(0)}% / ${a.black.toFixed(0)}%` : '<span class="muted">нет анализа</span>'}</span></button>`;
-    }).join('') || `<p class="muted">${this.list.length ? 'Ничего не найдено.' : 'Здесь появятся ваши партии. Они хранятся только на этом устройстве.'}</p>`;
+    }).join('') || `<p class="muted">${this.list.length ? 'Ничего не найдено.' : 'Здесь появятся ваши партии. Они хранятся на этом устройстве, а если войти в аккаунт – и в нём.'}</p>`;
   },
 };
 
@@ -307,7 +309,7 @@ const analysis = {
     if (text && $('#status-text')) $('#status-text').textContent = text;
   },
   async remove() {
-    if (!confirm('Удалить партию и её анализ с этого устройства? Отменить это нельзя.')) return;
+    if (!confirm(cloud.session ? 'Удалить партию и её анализ на всех ваших устройствах? Отменить это нельзя.' : 'Удалить партию и её анализ с этого устройства? Отменить это нельзя.')) return;
     const id = this.session.game.id;
     this.batch = [];
     await this.stop();
@@ -571,7 +573,7 @@ const options = {
     const box = $('#view-settings');
     box.onchange = e => {
       const { name, type, checked, value } = e.target;
-      if (!name) return;
+      if (!(name in DEFAULTS)) return;
       settings[name] = type === 'checkbox' ? checked : name === 'theme' ? value : name === 'nicks' ? value.split(',').map(s => s.trim()).filter(Boolean) : +value;
       save();
       analysis.cache.clear();
@@ -597,22 +599,29 @@ const options = {
     const check = (name, t) => `<label class="check"><input type="checkbox" name="${name}" ${settings[name] ? 'checked' : ''}>${t}</label>`;
     const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
     $('#view-settings').innerHTML = `<h1>Настройки</h1>
-      ${installed ? '' : '<div class="card"><h2>Установить на телефон</h2><p style="margin:0">iPhone: откройте страницу в Safari, нажмите «Поделиться» и выберите «На экран „Домой“». После этого приложение работает и без интернета, а Safari не удалит ваши партии.</p></div>'}
+      ${account.html()}${installed ? '' : '<div class="card"><h2>Установить на телефон</h2><p style="margin:0">iPhone: откройте страницу в Safari, нажмите «Поделиться» и выберите «На экран „Домой“». После этого приложение работает и без интернета, а Safari не удалит ваши партии.</p></div>'}
       <div class="card"><h2>Stockfish</h2><label>Глубина${pick('depth', [[12, '12 – быстро'], [14, '14'], [16, '16 – обычная'], [18, '18'], [20, '20 – медленно'], [22, '22']])}</label>
         <label style="margin-top:8px">Максимум на позицию${pick('time', [[0.5, '0,5 с'], [1, '1 с'], [1.5, '1,5 с'], [3, '3 с'], [5, '5 с'], [10, '10 с']])}</label>
         <label style="margin-top:8px">Вариантов${pick('multipv', [[2, '2'], [3, '3'], [4, '4'], [5, '5']])}</label>${check('live', 'Считать позицию на доске автоматически')}<p class="muted small" style="margin:0">Действует для новых анализов.</p></div>
       <div class="card"><h2>Доска</h2>${pick('theme', Object.keys(THEMES).map(t => [t, t]))}${check('arrows', 'Стрелки лучших ходов')}${check('legal', 'Подсветка возможных ходов')}${check('coords', 'Координаты')}${check('animate', 'Анимация')}</div>
       <div class="card"><h2>Мои ники</h2><input name="nicks" value="${esc(settings.nicks.join(', '))}" placeholder="Через запятую" autocapitalize="none" autocorrect="off"></div>
-      <div class="card"><h2>Данные</h2><p class="muted small">Партии хранятся только на этом устройстве. Сделайте копию перед сменой телефона.</p><div class="row wrap"><button data-a="backup">Сохранить копию</button><button data-a="restore">Восстановить</button></div><input id="restore" type="file" accept=".json,application/json" hidden></div>
-      <div class="card small muted"><h2>О приложении</h2>Chess Insight 1.0. Не связано с Chess.com и Lichess. Stockfish.js и рисунки фигур – GPL-3.0, chess.js – BSD-2-Clause, дебютные данные – Lichess (CC0 и CC BY-SA 4.0). <a href="LICENSES.txt" style="color:inherit">Лицензии</a></div>`;
+      <div class="card"><h2>Данные</h2><p class="muted small">Без аккаунта партии хранятся только на этом устройстве. Сделайте копию перед сменой телефона.</p><div class="row wrap"><button data-a="backup">Сохранить копию</button><button data-a="restore">Восстановить</button></div><input id="restore" type="file" accept=".json,application/json" hidden></div>
+      <div class="card small muted"><h2>О приложении</h2>Chess Insight 1.1. Не связано с Chess.com и Lichess. Stockfish.js и рисунки фигур – GPL-3.0, chess.js – BSD-2-Clause, дебютные данные – Lichess (CC0 и CC BY-SA 4.0). <a href="LICENSES.txt" style="color:inherit">Лицензии</a> · <a href="privacy.html" style="color:inherit">Какие данные мы храним</a></div>`;
+    account.render();
   },
 };
 
 // ==================== Запуск ====================
 try {
   openings = await Openings.load();
+  account.init({ toast, show }); admin.init({ toast, show });
+  cloud.isBusy = () => analysis.running;
+  cloud.onGames = () => { if (view === 'games') games.history(); if (view === 'stats') stats.render(); };
   games.init(); analysis.init(); explorer.init(); stats.init(); options.init();
   show('games');
+  cloud.fromLink().then(text => { if (text) { toast(text); show('settings'); } else cloud.refresh(); });
+  addEventListener('online', () => cloud.refresh());
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (cloud.seenAt || 0) > 60000) { cloud.seenAt = Date.now(); cloud.refresh(); } });
 } catch (e) {
   $('main').innerHTML = `<div class="card">${esc(e.message)}. Проверьте интернет и обновите страницу.</div>`;
 }

@@ -138,8 +138,12 @@ const idOf = g => {
 export const store = {
   all: async () => (await tx('readonly', s => s.getAll())).sort((a, b) => b.added - a.added),
   get: id => tx('readonly', s => s.get(id)),
-  put: game => tx('readwrite', s => s.put(game)),
-  remove: id => tx('readwrite', s => s.delete(id)),
+  onChange: () => {},
+  async put(game) { await store.apply(game); store.onChange(game.id, 'put'); },
+  async remove(id) { await store.drop(id); store.onChange(id, 'del'); },
+  // без отметки для синхронизации: так записываются данные, пришедшие с сервера
+  apply: game => tx('readwrite', s => s.put(game)),
+  drop: id => tx('readwrite', s => s.delete(id)),
   // Одинаковые партии не дублируются
   async add(game, color) {
     const id = idOf(game), old = await store.get(id);
