@@ -47,16 +47,30 @@ export const cloud = {
     if (!d.access_token) throw new Error('Мы отправили письмо. Откройте ссылку в нём, затем войдите.');
     await this.entered(d);
   },
+  // Кнопка Google показывается, только когда этот вход включён на сервере
+  async hasGoogle() {
+    if (this.google === undefined) this.google = await request('/auth/v1/settings', { method: 'GET' }).then(s => !!s.external?.google, () => undefined);
+    return this.google;
+  },
+  googleUrl() {
+    write('oauth-started', Date.now());
+    return `${CLOUD_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(location.origin + location.pathname)}`;
+  },
   async recover(email) { await request('/auth/v1/recover', { body: { email } }); },
   // Возврат по ссылке из письма: вход передаётся в адресе после #
   async fromLink() {
     const h = new URLSearchParams(location.hash.slice(1));
-    if (!h.has('access_token') && !h.has('error_code')) return '';
+    const query = new URLSearchParams(location.search), started = read('oauth-started', 0);
+    if (!h.has('access_token') && !h.has('error') && !h.has('error_code') && !query.has('error')) return '';
     history.replaceState(null, '', location.pathname);
-    if (h.has('error_code')) return 'Ссылка из письма устарела или уже использована. Запросите новую.';
+    write('oauth-started', null);
+    const oauth = Date.now() - started < 600000;  // вход через Google начат на этом устройстве
+    if (!h.has('access_token') && oauth) return 'Вход через Google не завершён. Попробуйте ещё раз.';
+    if (!h.has('access_token')) return 'Ссылка из письма устарела или уже использована. Запросите новую.';
     const access = h.get('access_token'), user = await request('/auth/v1/user', { method: 'GET', token: access });
-    if (!confirm(`Войти в аккаунт ${user.email}?`)) return '';
+    if (!oauth && !confirm(`Войти в аккаунт ${user.email}?`)) return '';
     await this.entered({ access_token: access, refresh_token: h.get('refresh_token'), expires_in: +h.get('expires_in') || 3600, user });
+    if (oauth) return 'Вы вошли через Google.';
     return h.get('type') === 'recovery' ? 'Вы вошли. Задайте новый пароль: Настройки → Аккаунт → Пароль.' : 'Почта подтверждена, вы вошли.';
   },
   async signIn(email, password) { await this.entered(await request('/auth/v1/token?grant_type=password', { body: { email, password } })); },

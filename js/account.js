@@ -58,11 +58,14 @@ export const account = {
     const isNew = this.mode === 'up';
     box.innerHTML = `<h2>Аккаунт</h2><p class="muted small">Нужен, чтобы история была на всех ваших устройствах. Анализ работает и без него.</p>
       <div class="seg"><button data-m="in" aria-pressed="${!isNew}">Вход</button><button data-m="up" aria-pressed="${isNew}">Регистрация</button></div>
+      <button data-c="google" id="google" style="width:100%;background:#fff;color:#1f1f1f;font-weight:600;margin-bottom:10px" ${cloud.google ? '' : 'hidden'}>Войти через Google</button>
       <form id="login"><input name="email" type="email" required maxlength="200" autocomplete="username" autocapitalize="none" placeholder="Почта" aria-label="Почта">
         <input name="password" type="password" required minlength="8" maxlength="72" autocomplete="${isNew ? 'new-password' : 'current-password'}" placeholder="Пароль${isNew ? ', от 8 символов' : ''}" aria-label="Пароль" style="margin:8px 0">
         <button class="primary" style="width:100%">${isNew ? 'Создать аккаунт' : 'Войти'}</button></form>
       ${isNew ? '<p class="muted small" style="margin:8px 0 0">На сервере хранятся почта, время последнего входа и ваши партии. Пароль записывается только в виде хеша. <a href="privacy.html" style="color:inherit">Подробнее</a>. На почту придёт письмо со ссылкой для подтверждения.</p>' : '<button class="plain muted small" data-c="forgot">Забыли пароль?</button>'}`;
+    cloud.hasGoogle().then(on => { const b = $('#google'); if (b) b.hidden = !on; });
     box.onclick = async e => {
+      if (e.target.dataset.c === 'google') { location.href = cloud.googleUrl(); return; }
       const m = e.target.closest('[data-m]')?.dataset.m;
       if (m && m !== this.mode) { this.mode = m; this.drawLogin(box); }
       if (e.target.dataset.c !== 'forgot') return;

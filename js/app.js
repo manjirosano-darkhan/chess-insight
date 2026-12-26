@@ -619,7 +619,7 @@ try {
   cloud.onGames = () => { if (view === 'games') games.history(); if (view === 'stats') stats.render(); };
   games.init(); analysis.init(); explorer.init(); stats.init(); options.init();
   show('games');
-  cloud.fromLink().then(text => { if (text) { toast(text); show('settings'); } else cloud.refresh(); });
+  cloud.fromLink().then(text => { if (text) { toast(text); show('settings'); } else cloud.refresh(); }).catch(e => toast(e.message));
   addEventListener('online', () => cloud.refresh());
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (cloud.seenAt || 0) > 60000) { cloud.seenAt = Date.now(); cloud.refresh(); } });
 } catch (e) {
