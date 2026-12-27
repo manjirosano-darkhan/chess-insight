@@ -40,6 +40,9 @@ label.check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 
 #nav { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; display: flex; background: #18191C; border-top: 1px solid #2A2D31; padding-bottom: var(--bottom); }
 #nav .brand { display: none; }
+body.gate { padding-left: 0; }
+body.gate #nav { display: none; }
+#view-login { max-width: 440px; margin: 0 auto; }
 #nav button { flex: 1; min-width: 0; height: var(--nav); background: none; border-radius: 0; padding: 6px 0; font-size: 11px; color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
 #nav svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 #nav button[aria-current=page] { color: var(--accent); }

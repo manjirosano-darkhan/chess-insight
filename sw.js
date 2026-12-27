@@ -1,5 +1,5 @@
 // Работа без интернета. При каждом выпуске новой версии меняйте VERSION.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const CACHE = `chess-insight-${VERSION}`;
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'LICENSES.txt', 'privacy.html', 'js/app.js', 'js/account.js', 'js/cloud.js', 'js/config.js', 'js/board.js', 'js/core.js', 'js/engine.js', 'js/games.js', 'js/openings.js', 'js/performance.js', 'js/sound.js',
   'lib/chess.js', 'data/openings.json', 'engine/stockfish-19-lite-single.js', 'engine/stockfish-19-lite-single.wasm',
