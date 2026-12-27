@@ -9,7 +9,7 @@ const MESSAGES = {
   invalid_credentials: 'Неверная почта или пароль.', user_already_exists: 'Эта почта уже зарегистрирована. Нажмите «Войти».', email_exists: 'Эта почта уже зарегистрирована.',
   weak_password: 'Слишком простой пароль: нужно не меньше 8 символов.', email_address_invalid: 'Такая почта не подходит.', validation_failed: 'Проверьте почту и пароль.',
   over_request_rate_limit: 'Слишком много попыток. Подождите несколько минут.', signup_disabled: 'Регистрация сейчас закрыта.', email_not_confirmed: 'Подтвердите почту по ссылке из письма.',
-  email_address_not_authorized: 'Регистрация для всех ещё не открыта: подключаем отправку писем. Анализ работает и без аккаунта.', over_email_send_rate_limit: 'Письма отправляются слишком часто. Попробуйте через час.',
+  email_address_not_authorized: 'Регистрация для всех ещё не открыта: подключаем отправку писем. Войдите через Google.', over_email_send_rate_limit: 'Письма отправляются слишком часто. Попробуйте через час.',
   same_password: 'Новый пароль совпадает со старым.', games_limit: 'В аккаунте закончилось место для партий.', admin_protected: 'Администратора заблокировать нельзя.', forbidden: 'Нет доступа.',
 };
 async function request(path, { method = 'POST', body, token, headers } = {}) {
@@ -42,6 +42,7 @@ export const cloud = {
 
   keep(d) {
     write('cloud-session', { access: d.access_token, refresh: d.refresh_token, expires: Date.now() + d.expires_in * 1000, email: d.user?.email || this.email, user: d.user?.id || this.session?.user });
+    if (!this.session) throw new Error('Браузер не сохраняет вход. Выключите частный режим и попробуйте снова.');
   },
   async signUp(email, password) {
     const d = await request('/auth/v1/signup', { body: { email, password } });

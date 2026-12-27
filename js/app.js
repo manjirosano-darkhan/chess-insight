@@ -63,11 +63,14 @@ const pool = new EnginePool();
 let openings, view = 'games';
 
 function show(name) {
+  if (cloud.enabled && !cloud.session) name = 'login';
   view = name;
+  document.body.classList.toggle('gate', name === 'login');
   document.querySelectorAll('main > section').forEach(s => { s.hidden = s.id !== `view-${name}`; });
   document.querySelectorAll('#nav button').forEach(b => b.dataset.view === (['admin', 'profile'].includes(name) ? 'settings' : name) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   scrollTo(0, 0);
-  ({ games: () => games.history(), analysis: () => analysis.refresh(false), openings: () => explorer.render(), stats: () => stats.render(), settings: () => options.render(), admin: () => admin.render(), profile: () => account.drawProfile() })[name]();
+  ({ games: () => games.history(), analysis: () => analysis.refresh(false), openings: () => explorer.render(), stats: () => stats.render(), settings: () => options.render(), admin: () => admin.render(), profile: () => account.drawProfile(),
+    login: () => { analysis.batch = []; analysis.stop(); account.drawGate(); } })[name]();
 }
 $('#nav').onclick = e => { const b = e.target.closest('button'); if (b) show(b.dataset.view); };
 
@@ -92,7 +95,7 @@ const games = {
       <div class="card"><div class="row"><h2 class="grow">История</h2><button id="run-all" class="small" hidden></button></div>
         <input id="search" type="search" placeholder="Поиск: игрок, дебют, дата" aria-label="Поиск по истории" hidden><div id="history"></div></div>`;
     $('#nick').value = settings.nick;
-    if ($('#me')) $('#me').onclick = () => show(cloud.session ? 'profile' : 'settings');
+    if ($('#me')) $('#me').onclick = () => show('profile');
     $('#site').onclick = e => { const k = e.target.dataset.k; if (k) { settings.site = k; save(); this.site(); } };
     $('#nick-form').onsubmit = e => { e.preventDefault(); this.find(); };
     $('#pgn').oninput = () => this.preview();
@@ -207,7 +210,7 @@ const games = {
       return `<button class="item" data-id="${esc(g.id)}"><span class="res ${outcome(g)}"></span><span class="grow"><span class="ellipsis" style="display:block">${players(g)}</span>
         <span class="muted small ellipsis" style="display:block">${esc(g.result)} · ${esc(g.date || 'без даты')}${g.summary?.opening ? ` · ${esc(g.summary.opening)}` : ''}</span></span>
         <span class="small" style="text-align:right">${a && a.black !== null ? `${a.white.toFixed(0)}% / ${a.black.toFixed(0)}%<br><span class="muted">${g.summary.mode === 'deep' ? 'глубокий' : 'быстрый'}</span>` : '<span class="muted">нет анализа</span>'}</span></button>`;
-    }).join('') || `<p class="muted">${this.list.length ? 'Ничего не найдено.' : 'Здесь появятся ваши партии. Они хранятся на этом устройстве, а если войти в аккаунт – и в нём.'}</p>`;
+    }).join('') || `<p class="muted">${this.list.length ? 'Ничего не найдено.' : 'Здесь появятся ваши партии. Они хранятся в аккаунте и на этом устройстве.'}</p>`;
   },
 };
 
@@ -598,7 +601,6 @@ const explorer = {
       const b = e.target.closest('button');
       if (!b) return;
       if (b.dataset.id) { analysis.batch = []; analysis.open(b.dataset.id); return; }
-      if (b.dataset.x === 'login') { show('settings'); return; }
       if (b.dataset.x === 'keep') { this.bookmark(); return; }
       if (b.dataset.line) { this.path = [...(settings.lines[+b.dataset.line]?.path || [])]; sound.play('nav'); this.render(true); return; }
       if (b.dataset.uci) this.step(b.dataset.uci);
@@ -642,7 +644,7 @@ const explorer = {
   async mine() {
     const box = $('#ex-mine');
     box.hidden = !cloud.enabled;
-    if (!cloud.session) { box.innerHTML = '<h2>Мои партии и дебюты</h2><p class="muted small">После бесплатного входа здесь видно, как вы сами играли эту позицию, и можно сохранять дебюты.</p><button data-x="login">Войти</button>'; return; }
+    if (!cloud.session) return;
     const b = new Chess();
     this.path.forEach(u => tryMove(b, u));
     const fen = b.fen(), rows = Object.entries(this.known.get(keyOf(fen)) || {}).map(([uci, r]) => ({ uci, ...r, games: r.win + r.draw + r.loss })).sort((x, y) => y.games - x.games);
@@ -799,8 +801,8 @@ const options = {
         <p class="muted small">Особые события: шах, мат, превращение, ничья, недопустимый ход. Нажмите, чтобы послушать:</p><div class="row wrap demo">${Object.entries(SOUNDS).map(([k, t]) => `<button data-sound="${k}">${t}</button>`).join('')}</div></div></div>
       <div class="card"><h2>Доска</h2>${pick('theme', Object.keys(THEMES).map(t => [t, t]))}${check('arrows', 'Стрелки лучших ходов')}${check('legal', 'Подсветка возможных ходов')}${check('coords', 'Координаты')}${check('animate', 'Анимация')}</div>
       <div class="card"><h2>Мои ники</h2><input name="nicks" value="${esc(settings.nicks.join(', '))}" placeholder="Через запятую" autocapitalize="none" autocorrect="off"></div>
-      <div class="card"><h2>Данные</h2><p class="muted small">Без аккаунта партии хранятся только на этом устройстве. Сделайте копию перед сменой телефона.</p><div class="row wrap"><button data-a="backup">Сохранить копию</button><button data-a="restore">Восстановить</button></div><input id="restore" type="file" accept=".json,application/json" hidden></div>
-      <div class="card small muted"><h2>О приложении</h2>Chess Insight 1.2. Не связано с Chess.com и Lichess. Stockfish.js и рисунки фигур – GPL-3.0, chess.js – BSD-2-Clause, дебютные данные – Lichess (CC0 и CC BY-SA 4.0). <a href="LICENSES.txt" style="color:inherit">Лицензии</a> · <a href="privacy.html" style="color:inherit">Какие данные мы храним</a></div>`;
+      <div class="card"><h2>Данные</h2><p class="muted small">Партии хранятся в аккаунте и на этом устройстве. Здесь можно сохранить ещё и копию в файл.</p><div class="row wrap"><button data-a="backup">Сохранить копию</button><button data-a="restore">Восстановить</button></div><input id="restore" type="file" accept=".json,application/json" hidden></div>
+      <div class="card small muted"><h2>О приложении</h2>Chess Insight 1.3. Не связано с Chess.com и Lichess. Stockfish.js и рисунки фигур – GPL-3.0, chess.js – BSD-2-Clause, дебютные данные – Lichess (CC0 и CC BY-SA 4.0). <a href="LICENSES.txt" style="color:inherit">Лицензии</a> · <a href="privacy.html" style="color:inherit">Какие данные мы храним</a></div>`;
     account.render();
   },
 };
@@ -815,8 +817,9 @@ try {
   show('games');
   account.render();
   setTimeout(() => upgrade().catch(() => {}), 4000);
-  cloud.fromLink().then(text => { if (text) { toast(text); show(cloud.session ? 'profile' : 'settings'); } else cloud.refresh(); }).catch(e => toast(e.message));
-  addEventListener('online', () => cloud.refresh());
+  cloud.fromLink().then(text => { if (text) { toast(text); show(text.includes('новый пароль') ? 'profile' : 'games'); } else cloud.refresh(); }).catch(e => toast(e.message));
+  addEventListener('online', () => { account.render(); cloud.refresh(); });
+  addEventListener('storage', e => { if (e.key === 'cloud-session') { account.render(); cloud.refresh(); } });  // вход или выход в другой вкладке
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (cloud.seenAt || 0) > 60000) { cloud.seenAt = Date.now(); cloud.refresh(); } });
 } catch (e) {
   $('main').innerHTML = `<div class="card">${esc(e.message)}. Проверьте интернет и обновите страницу.</div>`;
