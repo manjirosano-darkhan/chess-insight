@@ -35,13 +35,13 @@ export const account = {
   status() {
     const m = cloud.me;
     if (!m) return cloud.state ? 'Вход сохранён, но сервер сейчас не отвечает' : 'Проверяю вход…';
-    return m.blocked ? 'Заблокирован' : m.admin ? 'Администратор, полный доступ' : 'Активен, полный доступ';
+    return m.admin ? 'Администратор, полный доступ' : 'Активен, полный доступ';
   },
   render() {
-    // Без входа виден только экран входа
+    // Без входа виден только экран входа, а заблокированному – только сообщение об этом
     const gate = !$('#view-login').hidden;
-    if (cloud.enabled && gate === !!cloud.session) this.show(gate ? 'games' : 'login');
-    if (!cloud.session) { this.drawGate(); return; }
+    if (cloud.enabled && gate === cloud.allowed) this.show(gate ? 'games' : 'login');
+    if (!cloud.allowed) { this.drawGate(); return; }
     $('#view-login').innerHTML = '';  // введённый пароль не должен остаться на странице после выхода
     const button = $('#me');
     if (button) { button.innerHTML = this.face(36); this.watchFace(button); }
@@ -54,12 +54,19 @@ export const account = {
     const m = cloud.me;
     box.innerHTML = `<h2>Аккаунт</h2><div class="row">${this.face(44)}<div class="grow"><b class="ellipsis" style="display:block">${esc(m?.name || cloud.email)}</b><span class="muted small ellipsis" style="display:block">${esc(this.status())}</span></div></div>
       <p class="muted small" style="margin:8px 0">${esc(cloud.state)}</p>
-      <div class="row wrap"><button class="primary" data-c="profile">Профиль</button>${m?.admin ? '<button data-c="admin">Управление игроками</button>' : ''}${m?.blocked ? '' : '<button data-c="sync">Синхронизировать</button>'}</div>`;
+      <div class="row wrap"><button class="primary" data-c="profile">Профиль</button>${m?.admin ? '<button data-c="admin">Управление игроками</button>' : ''}<button data-c="sync">Синхронизировать</button></div>`;
     box.onclick = e => this.click(e);
     this.watchFace(box);
   },
   drawGate() {
     const box = $('#view-login');
+    if (cloud.blocked) {
+      document.querySelectorAll('dialog[open]').forEach(d => d.close());
+      box.innerHTML = `<h1 style="text-align:center;margin-top:24px">Chess Insight</h1><div class="card" id="blocked"><h2>Доступ закрыт</h2><p>Администратор заблокировал аккаунт <b style="overflow-wrap:anywhere">${esc(cloud.email)}</b>. Пользоваться сайтом нельзя.</p>
+        <div class="row wrap"><button data-c="sync">Проверить ещё раз</button><button data-c="out">Выйти</button></div></div>`;
+      box.querySelector('#blocked').onclick = e => this.click(e);
+      return;
+    }
     if (box.querySelector('#login')) { this.googleButton(); return; }  // не стирать то, что человек вводит
     box.innerHTML = '<h1 style="text-align:center;margin-top:24px">Chess Insight</h1><p class="muted" style="text-align:center">Разбор шахматных партий: точность, ошибки, дебюты и уровень игры</p><div class="card"></div>';
     this.drawLogin(box.querySelector('.card'));
@@ -73,7 +80,7 @@ export const account = {
       if (c === 'back') this.show('settings');
       if (c === 'sync') await cloud.refresh();
       if (c === 'add') await cloud.addAll();
-      if (c === 'out') { await cloud.signOut(); this.toast('Вы вышли. Партии остались на устройстве, после входа они снова откроются.'); }
+      if (c === 'out') { const blocked = cloud.blocked; await cloud.signOut(); this.toast(blocked ? 'Вы вышли.' : 'Вы вышли. Партии остались на устройстве, после входа они снова откроются.'); }
       if (c === 'delete' && confirm('Удалить аккаунт и все партии на сервере? Отменить это нельзя. Партии на этом устройстве останутся.')) { await cloud.deleteAccount(); this.toast('Аккаунт удалён'); }
     } catch (err) { this.toast(err.message); }
   },
@@ -81,15 +88,14 @@ export const account = {
     const box = $('#view-profile'), m = cloud.me;
     if (!cloud.session) return;
     if (box.querySelector('#new-password input:focus')) { const s = $('#sync-state'); if (s) s.textContent = cloud.state; return; }
-    const ask = this.asked = {}, s = await this.numbers(), outside = m && !m.blocked && !cloud.busy ? (await cloud.outside()).length : 0;
-    if (ask !== this.asked || !cloud.session) return;
+    const ask = this.asked = {}, s = await this.numbers(), outside = m && !cloud.busy ? (await cloud.outside()).length : 0;
+    if (ask !== this.asked || !cloud.allowed) return;
     const open = box.querySelector('details')?.open, tile = (t, v) => `<div class="card tile" style="margin:0"><span class="muted small">${t}</span><strong>${v}</strong></div>`;
     box.innerHTML = `<div class="row"><button data-c="back" aria-label="Назад к настройкам">‹</button><h1 class="grow">Профиль</h1></div>
       <div class="card"><div class="row" style="gap:14px">${this.face(72)}<div class="grow"><b style="font-size:19px;overflow-wrap:anywhere">${esc(m?.name || cloud.email.split('@')[0])}</b><br><span class="muted" style="overflow-wrap:anywhere">${esc(cloud.email)}</span></div></div>
         <dl><dt>Статус</dt><dd>${esc(this.status())}</dd><dt>Вход</dt><dd>${m ? (m.google ? 'через Google' : 'по почте и паролю') : '–'}</dd><dt>Регистрация</dt><dd>${day(m?.created_at)}</dd>
           <dt>В облаке</dt><dd>${m ? `партий: ${m.games} из ${m.limit}` : '–'}</dd><dt>Синхронизация</dt><dd id="sync-state">${esc(cloud.state || '–')}</dd></dl>
-        ${m?.blocked ? '<p style="margin-top:10px">Синхронизация остановлена. Партии на этом устройстве остаются доступны.</p>' : ''}
-        <div class="row wrap" style="margin-top:12px">${m?.blocked ? '' : '<button class="primary" data-c="sync">Синхронизировать</button>'}${outside ? `<button data-c="add">Добавить партии с устройства: ${outside}</button>` : ""}<button data-c="out">Выйти</button></div></div>
+        <div class="row wrap" style="margin-top:12px"><button class="primary" data-c="sync">Синхронизировать</button>${outside ? `<button data-c="add">Добавить партии с устройства: ${outside}</button>` : ""}<button data-c="out">Выйти</button></div></div>
       <div class="two" style="margin-bottom:12px">${tile('Разобрано партий', s.done)}${tile('Средняя точность', s.accuracy)}${tile('Средний уровень игры', s.elo)}${tile('Глубоких разборов', s.deep)}</div>
       <div class="card">Победы <b>${s.win}</b> · ничьи <b>${s.draw}</b> · поражения <b>${s.loss}</b>${s.opening ? `<br><span class="muted">Чаще всего: ${esc(s.opening)}</span>` : ''}
         <p class="muted small" style="margin:8px 0 0">Точность, уровень и результаты считаются по партиям, где указан ваш цвет. Уровень – оценка качества ходов, а не рейтинг Chess.com или FIDE.</p></div>
@@ -174,7 +180,7 @@ export const admin = {
   },
   async act(id, act) {
     const u = this.users.find(x => x.id === id), days = act.startsWith('pro') ? +act.slice(3) : null;
-    if (act === 'block' && !confirm(`Заблокировать ${u.email}? Синхронизация у игрока остановится.`)) return;
+    if (act === 'block' && !confirm(`Заблокировать ${u.email}? Сайт для этого аккаунта закроется.`)) return;
     if (act === 'free' && !confirm(`Снять Pro у ${u.email}?`)) return;
     await cloud.rpc('admin_set', { p_user: id, p_action: days ? 'pro' : act, ...(days && { p_days: days }) });
     this.toast('Готово');

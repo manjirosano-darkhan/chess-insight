@@ -35,6 +35,7 @@ export function parsePgn(text) {
     games.push({
       white: h.White || '?', black: h.Black || '?', whiteElo: h.WhiteElo || '', blackElo: h.BlackElo || '', result,
       date: (h.UTCDate || h.Date || '').replace(/\?/g, '').replace(/^\.+|\.+$/g, ''), startFen, moves,
+      site: /lichess/i.test(h.Site || '') ? 'lichess' : /chess\.com/i.test(`${h.Site || ''} ${h.Link || ''}`) ? 'chesscom' : '',
     });
   };
   for (const line of text.replace(/\uFEFF/g, '').split(/\r?\n/)) {
@@ -52,7 +53,7 @@ export function parsePgn(text) {
 export function exportPgn(session) {
   const g = session.game, nag = { brilliant: 3, great: 1, difficult: 5, tricky: 5, inaccuracy: 6, mistake: 2, miss: 2, blunder: 4 };
   const q = s => String(s).replace(/["\\]/g, '');
-  const tags = [['White', g.white], ['Black', g.black], ['Result', g.result], ['Date', g.date || '????.??.??'], ['WhiteElo', g.whiteElo],
+  const tags = [['White', g.white], ['Black', g.black], ['Result', g.result], ['Date', g.date || '????.??.??'], ['Site', { lichess: 'https://lichess.org', chesscom: 'Chess.com' }[g.site]], ['WhiteElo', g.whiteElo],
     ['BlackElo', g.blackElo], ['ECO', session.theory.eco], ['Opening', session.theory.opening]];
   if (g.startFen !== START) tags.push(['SetUp', '1'], ['FEN', g.startFen]);
   const moves = session.moves.map((_, i) => {
@@ -91,7 +92,7 @@ export function gameSource(site, nick) {
         return {
           white: name(g.players.white), black: name(g.players.black), whiteElo: String(g.players.white.rating || ''), blackElo: String(g.players.black.rating || ''),
           result: g.winner === 'white' ? '1-0' : g.winner === 'black' ? '0-1' : ['draw', 'stalemate'].includes(g.status) ? '1/2-1/2' : '*',
-          date: new Date(g.createdAt).toISOString().slice(0, 10).replace(/-/g, '.'), startFen: START, speed: g.speed,
+          date: new Date(g.createdAt).toISOString().slice(0, 10).replace(/-/g, '.'), startFen: START, speed: g.speed, site: 'lichess',
           moves: g.moves.split(' ').map(s => uciOf(chess.move(s))),
         };
       });
@@ -151,8 +152,8 @@ export const store = {
       if (color && old.color !== color) { old.color = color; await store.put(old); }
       return old;
     }
-    const { white, black, whiteElo, blackElo, result, date, startFen, moves } = game;
-    const fresh = { id, white, black, whiteElo, blackElo, result, date, startFen, moves, color: color || null, added: Date.now(), positions: {}, summary: null };
+    const { white, black, whiteElo, blackElo, result, date, startFen, moves, site = '' } = game;
+    const fresh = { id, white, black, whiteElo, blackElo, result, date, startFen, moves, site, color: color || null, added: Date.now(), positions: {}, summary: null };
     await store.put(fresh);
     return fresh;
   },
@@ -163,7 +164,7 @@ export const store = {
     for (const g of data.games) {
       const chess = new Chess(g.startFen);  // проверка: ходы должны быть настоящими
       g.moves.forEach(u => chess.move(parseUci(u)));
-      const game = await store.add(Object.fromEntries(['white', 'black', 'whiteElo', 'blackElo', 'result', 'date'].map(k => [k, String(g[k] ?? '')])
+      const game = await store.add(Object.fromEntries(['white', 'black', 'whiteElo', 'blackElo', 'result', 'date', 'site'].map(k => [k, String(g[k] ?? '')])
         .concat([['startFen', g.startFen], ['moves', g.moves]])), ['white', 'black'].includes(g.color) ? g.color : null);
       if (!game.summary?.complete && g.summary?.complete) await store.put({ ...game, positions: g.positions, summary: g.summary, depth: g.depth });
       n++;

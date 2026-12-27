@@ -10,7 +10,7 @@ const MESSAGES = {
   weak_password: 'Слишком простой пароль: нужно не меньше 8 символов.', email_address_invalid: 'Такая почта не подходит.', validation_failed: 'Проверьте почту и пароль.',
   over_request_rate_limit: 'Слишком много попыток. Подождите несколько минут.', signup_disabled: 'Регистрация сейчас закрыта.', email_not_confirmed: 'Подтвердите почту по ссылке из письма.',
   email_address_not_authorized: 'Регистрация для всех ещё не открыта: подключаем отправку писем. Войдите через Google.', over_email_send_rate_limit: 'Письма отправляются слишком часто. Попробуйте через час.',
-  same_password: 'Новый пароль совпадает со старым.', games_limit: 'В аккаунте закончилось место для партий.', admin_protected: 'Администратора заблокировать нельзя.', forbidden: 'Нет доступа.',
+  same_password: 'Новый пароль совпадает со старым.', games_limit: 'В аккаунте закончилось место для партий.', admin_protected: 'Администратора заблокировать нельзя.', forbidden: 'Нет доступа.', account_blocked: 'Аккаунт заблокирован администратором.', user_banned: 'Аккаунт заблокирован администратором.',
 };
 async function request(path, { method = 'POST', body, token, headers } = {}) {
   let r;
@@ -38,6 +38,20 @@ export const cloud = {
   enabled: !!CLOUD_URL, me: null, state: '', busy: false, onUpdate: () => {}, onGames: () => {}, isBusy: () => false,
   prefs: null,  // { get, apply, forget } – настройки приложения
   get session() { return read('cloud-session', null); },
+  // Блокировка запоминается на устройстве, чтобы её нельзя было обойти, выключив интернет
+  get blocked() { return !!this.session && read('cloud-blocked', null) === this.session.user; },
+  get allowed() { return !!this.session && !this.blocked; },
+  async loadMe() {
+    this.me = await this.rpc('me');
+    write('cloud-blocked', this.me.blocked ? this.session?.user : null);
+  },
+  // Раз в минуту: не заблокировали ли игрока, пока сайт открыт
+  async check() {
+    if (!this.session || document.hidden || this.busy) return;
+    const was = this.blocked;
+    try { await this.loadMe(); } catch { return; }
+    if (this.blocked !== was) await this.refresh();
+  },
   get email() { return this.session?.email || ''; },
 
   keep(d) {
@@ -72,6 +86,7 @@ export const cloud = {
     const access = h.get('access_token'), user = await request('/auth/v1/user', { method: 'GET', token: access });
     if (!oauth && !confirm(`Войти в аккаунт ${user.email}?`)) return '';
     await this.entered({ access_token: access, refresh_token: h.get('refresh_token'), expires_in: +h.get('expires_in') || 3600, user });
+    if (this.blocked) return 'Аккаунт заблокирован администратором.';
     if (oauth) return 'Вы вошли через Google.';
     return h.get('type') === 'recovery' ? 'Вы вошли. Задайте новый пароль: Настройки → Аккаунт → Пароль.' : 'Почта подтверждена, вы вошли.';
   },
@@ -128,7 +143,7 @@ export const cloud = {
   },
   async refresh() {
     if (!this.enabled || !this.session) return;
-    try { this.me = await this.rpc('me'); } catch (e) { this.state = e.message; this.onUpdate(); return; }
+    try { await this.loadMe(); } catch (e) { this.state = e.message; this.onUpdate(); return; }
     this.onUpdate();
     if (this.me.blocked) return;
     await this.syncPrefs().catch(() => {});  // не вышло – отправятся при следующем обращении

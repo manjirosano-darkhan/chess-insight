@@ -7,7 +7,7 @@ import { Board, THEMES, badge, graphSvg } from './board.js';
 import { cloud } from './cloud.js';
 import { account, admin } from './account.js';
 import { SOUNDS, SOUND_THEMES, sound, soundOf } from './sound.js';
-import { MIN_MOVES, PHASES, TYPICAL_ERROR, performance as rate } from './performance.js';
+import { PERF, PHASES, performance as rate } from './performance.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -22,12 +22,14 @@ const TEXT = ['theme', 'soundTheme', 'mode'];
 const MODES = { quick: 'Быстрый анализ', deep: 'Глубокий анализ' };
 const settings = { ...DEFAULTS };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('settings') || '{}')); } catch { /* повреждённые настройки заменяются обычными */ }
+if (!SOUND_THEMES[settings.soundTheme]) settings.soundTheme = DEFAULTS.soundTheme;  // темы «Стекло» больше нет
 const keep = () => { try { localStorage.setItem('settings', JSON.stringify(settings)); } catch { /* частный режим */ } };
 const save = () => { settings.updated = Date.now(); keep(); cloud.prefsLater(); };
 cloud.prefs = {
   get: () => Object.fromEntries(Object.keys(DEFAULTS).map(k => [k, settings[k]])),
   apply(from) {
     for (const k of Object.keys(DEFAULTS)) if (typeof from[k] === typeof DEFAULTS[k] && Array.isArray(from[k]) === Array.isArray(DEFAULTS[k])) settings[k] = from[k];
+    if (!SOUND_THEMES[settings.soundTheme]) settings.soundTheme = DEFAULTS.soundTheme;
     keep();
     if (view === 'settings') options.render();
     if (view === 'openings') explorer.render();
@@ -38,7 +40,7 @@ cloud.prefs = {
 // Итог партии для истории: вместе с уровнем игры, если его можно оценить
 function summarize(s) {
   const sum = s.summary(), short = p => p.elo ? [p.elo, p.low, p.high] : null;
-  if (sum.complete) sum.perf = { white: short(rate(s, true)), black: short(rate(s, false)) };
+  if (sum.complete) sum.perf = { v: PERF, white: short(rate(s, true)), black: short(rate(s, false)) };
   return sum;
 }
 
@@ -63,7 +65,7 @@ const pool = new EnginePool();
 let openings, view = 'games';
 
 function show(name) {
-  if (cloud.enabled && !cloud.session) name = 'login';
+  if (cloud.enabled && !cloud.allowed) name = 'login';
   view = name;
   document.body.classList.toggle('gate', name === 'login');
   document.querySelectorAll('main > section').forEach(s => { s.hidden = s.id !== `view-${name}`; });
@@ -561,18 +563,16 @@ const analysis = {
     const strong = c => total(c) ? pct(1 - ['good', ...ERRORS].reduce((a, k) => a + (n[c][k] || 0), 0) / total(c)) : '–';
     const trust = { low: 'низкая', medium: 'средняя', high: 'хорошая' };
     const head = c => `<div class="perf"><span class="chip ${c === 'black' ? 'black' : ''}">${c === 'white' ? 'White' : 'Black'}</span><div class="ellipsis muted small">${esc(s.game[c])}</div>
-      ${p[c].elo ? `<strong>${p[c].low}–${p[c].high}</strong><span class="small muted">Estimated Elo</span><b>${p[c].level}</b>` : '<strong class="muted">?</strong><span class="small">Недостаточно данных для оценки</span>'}</div>`;
+      ${p[c].elo ? `<strong>${p[c].elo}</strong><span class="small muted">примерно ${p[c].low}–${p[c].high}</span><b>${p[c].level}</b>` : '<strong class="muted">–</strong><span class="small">Партия без ходов этой стороны</span>'}</div>`;
     const row = (t, f) => `<tr><td>${t}</td>${sides.map(c => `<td>${f(p[c], c)}</td>`).join('')}</tr>`;
-    const phase = k => row(PHASES[k], x => x.phases[k].score === null ? '<span class="muted">мало ходов</span>' : `${x.phases[k].score}%${x.phases[k].errors ? ` <span class="muted small">ошибок: ${x.phases[k].errors}</span>` : ''}`);
-    const few = sides.filter(c => !p[c].elo);
+    const phase = k => row(PHASES[k], x => x.phases[k].score === null ? '<span class="muted">не было</span>' : `${x.phases[k].score}%${x.phases[k].errors ? ` <span class="muted small">ошибок: ${x.phases[k].errors}</span>` : ''}`);
     return `<div class="card"><h2>Player Performance · уровень игры</h2><div class="two">${sides.map(head).join('')}</div>
       <table class="perf-table"><tr><th></th><th class="muted small">Белые</th><th class="muted small">Чёрные</th></tr>
         ${row('Точность', (x, c) => acc[c] === null ? '–' : `${acc[c].toFixed(1)}%`)}${row('Сильных ходов', (x, c) => strong(c))}${row('Средняя потеря', x => x.cpl === null ? '–' : `${(x.cpl / 100).toFixed(2)} пешки`)}
         ${row('Грубых ошибок', x => x.critical)}${row('Упущенных шансов', x => x.missed)}${row('Надёжность оценки', x => x.elo ? trust[x.trust] : '–')}
         <tr><th colspan="3" class="muted small" style="padding-top:12px">Качество игры по стадиям</th></tr>${Object.keys(PHASES).map(phase).join('')}
         ${row('Сильнее всего', x => x.best ? PHASES[x.best] : '–')}${row('Слабее всего', x => x.worst ? PHASES[x.worst] : '–')}</table>
-      ${few.length ? `<p class="small" style="margin:10px 0 0">${few.map(c => `${c === 'white' ? 'Белые' : 'Чёрные'}: ходов, по которым видна сила игры, – ${p[c].moves}, нужно от ${MIN_MOVES}`).join('. ')}. Теория, вынужденные ходы и уже решённые позиции не считаются, поэтому рейтинг не показан.</p>` : ''}
-      <p class="muted small" style="margin:10px 0 0">Это примерная оценка ходов только в этой партии, а не подтверждённый рейтинг Chess.com или FIDE. Формула подобрана по 1200 партиям Lichess с известными рейтингами; по одной партии она обычно ошибается примерно на ${TYPICAL_ERROR} пунктов. На Chess.com цифры чаще ниже, чем на Lichess.</p></div>`;
+      <p class="muted small" style="margin:10px 0 0">Так вы сыграли в этой партии по шкале Chess.com: ${sides.some(c => p[c].rating) ? 'за основу взят рейтинг игрока, затем он поднят или опущен за точность' : 'рейтинги игроков в партии не указаны, поэтому считается только точность, это менее надёжно'}. Это оценка, а не рейтинг: Chess.com свою формулу не раскрывает, поэтому числа близкие, но не одинаковые.</p></div>`;
   },
   reportHtml() {
     const s = this.session, g = s.game, t = s.theory, acc = s.accuracy(), w = s.counts(true), b = s.counts(false);
@@ -691,7 +691,7 @@ const explorer = {
 
 // ==================== Статистика ====================
 const averageElo = list => {
-  const e = list.map(g => g.summary.perf?.[g.color]?.[0]).filter(Boolean);
+  const e = list.map(g => g.summary.perf?.v === PERF && g.summary.perf[g.color]?.[0]).filter(Boolean);
   return e.length ? Math.round(e.reduce((a, v) => a + v, 0) / e.length / 10) * 10 : '–';
 };
 // Числа для профиля: по всем партиям на этом устройстве
@@ -702,10 +702,10 @@ async function numbers() {
   return { done: done.length, deep: done.filter(g => g.summary.mode === 'deep').length, accuracy: acc.length ? `${(acc.reduce((a, v) => a + v, 0) / acc.length).toFixed(1)}%` : '–', elo: averageElo(mine),
     win: res('win'), draw: res('draw'), loss: res('loss'), opening: Object.entries(names).sort((a, b) => b[1] - a[1])[0]?.[0] };
 }
-// Партии, разобранные до появления оценки уровня, досчитываются без движка
+// Партии, разобранные до новой формулы уровня, пересчитываются без движка
 async function upgrade() {
   for (const { id, summary } of await store.all()) {
-    if (!summary?.complete || summary.perf) continue;
+    if (!summary?.complete || summary.perf?.v === PERF) continue;
     await new Promise(r => setTimeout(r, 60));
     if (analysis.running) return;
     const g = await store.get(id);
@@ -802,7 +802,7 @@ const options = {
       <div class="card"><h2>Доска</h2>${pick('theme', Object.keys(THEMES).map(t => [t, t]))}${check('arrows', 'Стрелки лучших ходов')}${check('legal', 'Подсветка возможных ходов')}${check('coords', 'Координаты')}${check('animate', 'Анимация')}</div>
       <div class="card"><h2>Мои ники</h2><input name="nicks" value="${esc(settings.nicks.join(', '))}" placeholder="Через запятую" autocapitalize="none" autocorrect="off"></div>
       <div class="card"><h2>Данные</h2><p class="muted small">Партии хранятся в аккаунте и на этом устройстве. Здесь можно сохранить ещё и копию в файл.</p><div class="row wrap"><button data-a="backup">Сохранить копию</button><button data-a="restore">Восстановить</button></div><input id="restore" type="file" accept=".json,application/json" hidden></div>
-      <div class="card small muted"><h2>О приложении</h2>Chess Insight 1.3. Не связано с Chess.com и Lichess. Stockfish.js и рисунки фигур – GPL-3.0, chess.js – BSD-2-Clause, дебютные данные – Lichess (CC0 и CC BY-SA 4.0). <a href="LICENSES.txt" style="color:inherit">Лицензии</a> · <a href="privacy.html" style="color:inherit">Какие данные мы храним</a></div>`;
+      <div class="card small muted"><h2>О приложении</h2>Chess Insight 1.4. Не связано с Chess.com и Lichess. Stockfish.js и рисунки фигур – GPL-3.0, chess.js – BSD-2-Clause, дебютные данные – Lichess (CC0 и CC BY-SA 4.0). <a href="LICENSES.txt" style="color:inherit">Лицензии</a> · <a href="privacy.html" style="color:inherit">Какие данные мы храним</a></div>`;
     account.render();
   },
 };
@@ -819,18 +819,17 @@ try {
   setTimeout(() => upgrade().catch(() => {}), 4000);
   cloud.fromLink().then(text => { if (text) { toast(text); show(text.includes('новый пароль') ? 'profile' : 'games'); } else cloud.refresh(); }).catch(e => toast(e.message));
   addEventListener('online', () => { account.render(); cloud.refresh(); });
-  addEventListener('storage', e => { if (e.key === 'cloud-session') { account.render(); cloud.refresh(); } });  // вход или выход в другой вкладке
+  addEventListener('storage', e => { if (e.key === 'cloud-session' || e.key === 'cloud-blocked') { account.render(); cloud.refresh(); } });  // вход или выход в другой вкладке
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (cloud.seenAt || 0) > 60000) { cloud.seenAt = Date.now(); cloud.refresh(); } });
+  setInterval(() => cloud.check(), 60000);
 } catch (e) {
   $('main').innerHTML = `<div class="card">${esc(e.message)}. Проверьте интернет и обновите страницу.</div>`;
 }
 
 if ('serviceWorker' in navigator) {
   const hadWorker = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.register('sw.js').then(reg => {
-    const offer = w => w && hadWorker && toast('Доступна новая версия', { text: 'Обновить', run: () => w.postMessage('activate') });
-    offer(reg.waiting);
-    reg.addEventListener('updatefound', () => { const w = reg.installing; w.addEventListener('statechange', () => { if (w.state === 'installed') offer(w); }); });
-  }).catch(() => {});
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadWorker) location.reload(); });
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Новая версия ставится сама; страница обновится, когда закончится анализ
+  const reload = () => { if (analysis.running) setTimeout(reload, 2000); else location.reload(); };
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadWorker) reload(); });
 }

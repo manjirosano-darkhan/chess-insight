@@ -1,13 +1,18 @@
-// Предполагаемый уровень игры (Elo) за одну партию.
-// Формула подобрана по 1207 открытым партиям Lichess с известными рейтингами 700–2600 (2327 игроков-партий, готовый анализ сайта).
-// Связь рейтинга с качеством одной партии слабая: корреляция 0,47, обычная ошибка около 300 пунктов. Поэтому показывается диапазон.
+// Уровень игры (Elo) за одну партию по шкале Chess.com.
+// Как считается: берём рейтинг игрока и смотрим, насколько точнее или хуже обычного для этого рейтинга сыграна партия.
+// Обычная точность измерена по 321 открытой партии Chess.com с рейтингами 200–2500 (декабрь 2026), партии пересчитаны Stockfish.
+// Сам Chess.com формулу не раскрывает, поэтому сила поправки PER_POINT (очков за 1% точности) – приближение.
 import { ERRORS, moveAccuracy } from './core.js';
 
-// rating = BASE − PER_ROOT·среднее √потери(%) − PER_CPL·средняя потеря в пешках + PER_LENGTH·ln(ходов в неясной позиции / 25)
-const BASE = 2602, PER_ROOT = 507, PER_CPL = 337, PER_LENGTH = 212;
-const USUAL_GAP = 6;  // обычная сложность, измерена на партиях из tests-data.json
-export const MIN_MOVES = 10;
-export const TYPICAL_ERROR = 300;
+export const PERF = 2;  // номер формулы: при его смене старые партии пересчитываются
+const USUAL = r => 62.5 + .0098 * r;                    // обычная точность игрока с рейтингом r
+const PER_POINT = 30, AVERAGE = 1150;  // AVERAGE – если рейтинг неизвестен
+// Рейтинги Lichess выше, чем у того же игрока на Chess.com
+const fromLichess = r => 1.32 * r - 830;
+export function ratingOf(game, white) {
+  const read = v => { const r = parseInt(v, 10); return r >= 100 && r <= 3500 ? game.site === 'lichess' ? Math.max(200, fromLichess(r)) : r : null; };
+  return read(white ? game.whiteElo : game.blackElo) ?? read(white ? game.blackElo : game.whiteElo);  // соперников подбирают близких по силе
+}
 const LEVELS = [[800, 'Новичок'], [1100, 'Начинающий'], [1400, 'Любитель'], [1700, 'Сильный любитель'], [2000, 'Клубный игрок'], [2200, 'Кандидат в мастера'], [2400, 'Мастер'], [Infinity, 'Гроссмейстерский уровень']];
 export const levelOf = elo => LEVELS.find(([top]) => elo < top)[1];
 export const PHASES = { opening: 'Дебют', middle: 'Миттель\u00ADшпиль', end: 'Эндшпиль' };
@@ -27,9 +32,9 @@ export function performance(session, white) {
   const phases = {};
   for (const key of Object.keys(PHASES)) {
     const list = all.filter(r => phaseOf(session.fens[r.ply], r.ply) === key), errors = list.filter(r => ERRORS.includes(r.quality)).length;
-    phases[key] = { moves: list.length, errors, score: list.length >= 4 ? Math.round(mean(list.map(r => moveAccuracy(r.winLoss)))) : null };
+    phases[key] = { moves: list.length, errors, score: list.length ? Math.round(mean(list.map(r => moveAccuracy(r.winLoss)))) : null };
   }
-  const rated = Object.keys(phases).filter(k => phases[k].score !== null).sort((a, b) => phases[b].score - phases[a].score);
+  const rated = Object.keys(phases).filter(k => phases[k].moves >= 4).sort((a, b) => phases[b].score - phases[a].score);
   const out = {
     moves: used.length, phases, best: null, worst: null, elo: null,
     critical: all.filter(r => ['mistake', 'miss', 'blunder'].includes(r.quality)).length,
@@ -37,22 +42,16 @@ export function performance(session, white) {
     cpl: all.length ? Math.round(mean(all.map(r => Math.min(1000, r.cpLoss)))) : null,
   };
   if (rated.length > 1 && phases[rated[0]].score > phases[rated.at(-1)].score) { out.best = rated[0]; out.worst = rated.at(-1); }
-  if (session.missing.length || used.length < MIN_MOVES) return out;
-
-  const roots = used.map(r => Math.sqrt(r.winLoss)), root = mean(roots), spread = Math.sqrt(mean(roots.map(x => (x - root) ** 2)));
-  // Сложность: насколько в среднем третий вариант хуже первого. В сложных позициях те же потери простительнее
-  const gaps = used.map(r => session.positions[r.ply].lines).filter(l => l.length > 2).map(l => Math.min(30, Math.abs(l[0].eval.win - l[2].eval.win)));
-  out.complexity = gaps.length ? mean(gaps) : null;
-  const hard = gaps.length ? Math.max(-60, Math.min(60, (out.complexity - USUAL_GAP) * 12)) : 0;
-  const special = Math.min(60, 15 * used.filter(r => ['brilliant', 'great'].includes(r.quality)).length);
-  // среднюю потерю считаем по всем ходам, как при подборе формулы; одна потеря – не больше 10 пешек
-  const elo = BASE - PER_ROOT * root - PER_CPL * Math.min(2, out.cpl / 100) + PER_LENGTH * Math.log(Math.min(40, used.length) / 25) + hard + special;
-  const half = Math.max(75, Math.min(250, .7 * PER_ROOT * spread / Math.sqrt(used.length))), clamp = v => Math.max(300, Math.min(2900, Math.round(v / 50) * 50));
-  out.elo = Math.max(300, Math.min(2900, Math.round(elo)));
-  out.low = clamp(out.elo - half);
-  out.high = clamp(out.elo + half);
-  if (out.high === out.low) out.low === 300 ? out.high += 100 : out.low -= 100;
+  const accuracy = session.accuracy()[white ? 'white' : 'black'];
+  if (accuracy === null || !all.length) return out;
+  const rating = out.rating = ratingOf(session.game, white), base = rating ?? AVERAGE;
+  // По короткой партии судить труднее, поэтому оценка остаётся ближе к рейтингу
+  const weight = Math.min(1, (used.length + 4) / 16), half = (rating ? 100 : 200) + (used.length >= 25 ? 50 : used.length >= 12 ? 100 : 150);
+  const round = v => Math.max(100, Math.min(3200, Math.round(v / 50) * 50));
+  out.elo = round(base + PER_POINT * weight * (accuracy - USUAL(base)));
+  out.low = round(out.elo - half);
+  out.high = round(out.elo + half);
   out.level = levelOf(out.elo);
-  out.trust = used.length >= 30 ? 'high' : used.length >= 18 ? 'medium' : 'low';
+  out.trust = rating && used.length >= 25 ? 'high' : used.length >= 12 ? 'medium' : 'low';
   return out;
 }

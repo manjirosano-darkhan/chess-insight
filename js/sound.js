@@ -1,8 +1,11 @@
-// Звуки. Не файлы: каждый рассчитывается один раз и дальше лежит в памяти, поэтому играет без задержки и без интернета.
+// Звуки. Не файлы: рассчитываются один раз и дальше лежат в памяти, поэтому играют без задержки и без интернета.
+// Только удары по дереву, без нот. Удар считается как в жизни: короткий толчок через сукно под фигурой раскачивает доску,
+// а она глухо отзывается на нескольких частотах и сразу затихает.
+// felt – длина толчка в секундах (чем длиннее, тем глуше), size – высота отзыва доски, ring – как долго она звучит, click – доля сухого щелчка
 export const SOUND_THEMES = {
-  'Дерево': { tones: [[1, 1], [2.76, .45], [5.4, .18]], pitch: 1, noise: .5, ring: .75 },
-  'Мягкая': { tones: [[1, 1], [2, .18]], pitch: 1.12, noise: .14, ring: 1.1 },
-  'Стекло': { tones: [[1, 1], [2.32, .5], [4.25, .3], [6.63, .12]], pitch: 2.1, noise: .2, ring: 1.5 },
+  'Дерево': { felt: .0012, size: 1, ring: 1, click: .16 },
+  'Мягкая': { felt: .0021, size: .92, ring: .85, click: .05 },
+  'Тяжёлая': { felt: .0014, size: .74, ring: 1.35, click: .12 },
 };
 export const SOUNDS = {
   move: 'Ход', capture: 'Взятие', check: 'Шах', mate: 'Мат', castle: 'Рокировка', promote: 'Превращение', draw: 'Ничья',
@@ -11,46 +14,62 @@ export const SOUNDS = {
 const EVENTS = ['check', 'mate', 'promote', 'draw', 'illegal'];  // остальные – громкость ходов
 const RATE = 44100;
 
-// Удар фигуры о доску: короткий шорох и быстро гаснущие призвуки
-function knock(b, t, theme, freq, gain, hard = 1) {
-  const s = Math.floor(t * RATE), n = Math.floor(.22 * theme.ring * RATE);
-  let low = 0, seed = 7;
-  for (let i = 0; i < n && s + i < b.length; i++) {
-    const x = i / RATE;
-    let v = 0;
-    theme.tones.forEach(([k, a], j) => { v += a * Math.sin(2 * Math.PI * freq * theme.pitch * k * x) * Math.exp(-x * (26 + 22 * j) / theme.ring); });
-    seed = (seed * 16807) % 2147483647;
-    low += (seed / 1073741823.5 - 1 - low) * .32 * hard;
-    v = v * .5 + low * theme.noise * hard * Math.exp(-x * 170);
-    b[s + i] += v * gain * Math.min(1, x / .0012);
+// Отзыв доски: частота, время затухания, сила. Частоты не кратны друг другу, поэтому ноты не слышно
+const BOARD = [[131, .030, .32], [197, .026, .6], [289, .022, .95], [412, .018, 1.15], [563, .014, 1], [787, .010, .72], [1130, .0068, .42], [1710, .0042, .2]];
+const VARIANTS = 4;  // каждый удар чуть отличается от прошлого
+
+function dice(seed) { let s = seed * 7919 + 13; return () => (s = (s * 16807) % 2147483647) / 2147483647; }
+
+// Один удар: t – когда, gain – сила, size – высота (меньше – тяжелее), soft – насколько мягче обычного
+function hit(b, t, theme, rnd, gain, { size = 1, soft = 1, click = 1 } = {}) {
+  const near = (v, k) => v * (1 + (rnd() - .5) * 2 * k);
+  const start = Math.floor(near(t, .04) * RATE), felt = Math.max(24, Math.floor(near(theme.felt * soft, .1) * RATE)), n = Math.floor(.24 * RATE);
+  const push = new Float32Array(felt);
+  for (let i = 0; i < felt; i++) push[i] = Math.sin(Math.PI * i / felt) ** 2 * (1 + (rnd() - .5) * .5) / felt;
+  gain = near(gain, .07);
+  for (const [freq, fade, amp] of BOARD) {
+    const w = 2 * Math.PI * near(freq * size * theme.size, .035) / RATE, r = Math.exp(-1 / (near(fade, .12) * theme.ring * RATE));
+    const c1 = 2 * r * Math.cos(w), c2 = -r * r, k = near(amp, .15) * gain * Math.sin(w) * .62;
+    let y1 = 0, y2 = 0;
+    for (let i = 0; i < n && start + i < b.length; i++) {
+      const y = c1 * y1 + c2 * y2 + (i < felt ? push[i] : 0);
+      y2 = y1; y1 = y;
+      b[start + i] += y * k;
+    }
+  }
+  // сухой шорох касания: шум без высоких частот, длится около 5 мс
+  let a = 0, low = 0;
+  for (let i = 0; i < .03 * RATE && start + i < b.length; i++) {
+    a += (rnd() * 2 - 1 - a) * .22; low += (a - low) * .3;
+    b[start + i] += low * theme.click * click * gain * 4 * Math.min(1, i / 30) * Math.exp(-i / (.0045 * RATE));
   }
 }
-// Певучая нота
-function tone(b, t, theme, freq, dur, gain) {
-  const s = Math.floor(t * RATE), n = Math.floor(dur * RATE);
-  for (let i = 0; i < n && s + i < b.length; i++) {
-    const x = i / RATE;
-    let v = 0;
-    theme.tones.forEach(([, a], j) => { v += a * .8 ** j * Math.sin(2 * Math.PI * freq * (j + 1) * x) * Math.exp(-x * (3.2 + 2.5 * j) / dur); });
-    b[s + i] += v * gain * Math.min(1, x / .006) * Math.min(1, (dur - x) / .03);
-  }
-}
+// Фигура опускается не идеально ровно: сразу после удара доску касается второй край
+const put = (b, t, theme, rnd, gain, o = {}) => { hit(b, t, theme, rnd, gain, o); hit(b, t + .013 + rnd() * .009, theme, rnd, gain * .22, { ...o, size: (o.size || 1) * 1.25, soft: 1.3 }); };
+
 const RECIPES = {
-  move: [.3, (b, t) => knock(b, 0, t, 210, .85)],
-  capture: [.36, (b, t) => { knock(b, 0, t, 330, .75, 1.6); knock(b, .045, t, 165, .95, 1.4); }],
-  castle: [.55, (b, t) => { knock(b, 0, t, 175, .8); tone(b, .05, t, 262, .2, .1); knock(b, .15, t, 262, .85); }],
-  check: [.6, (b, t) => { knock(b, 0, t, 230, .7); tone(b, .03, t, 740, .22, .26); tone(b, .14, t, 988, .4, .26); }],
-  mate: [1.6, (b, t) => { knock(b, 0, t, 120, 1, 1.3); [[.04, 392], [.2, 311], [.36, 262]].forEach(([s, f]) => tone(b, s, t, f, .5, .26)); [131, 196, 262].forEach(f => tone(b, .55, t, f, 1, .2)); }],
-  promote: [.85, (b, t) => { knock(b, 0, t, 210, .6); [523, 659, 784, 1047].forEach((f, i) => tone(b, .05 + i * .085, t, f, .4, .2)); }],
-  draw: [.9, (b, t) => { [[0, 392], [0, 494], [.24, 392], [.24, 494]].forEach(([s, f]) => tone(b, s, t, f, .55, .18)); }],
-  select: [.12, (b, t) => knock(b, 0, t, 620, .3, .5)],
-  illegal: [.3, (b, t) => { tone(b, 0, t, 155, .11, .4); tone(b, .12, t, 131, .15, .4); }],
-  nav: [.12, (b, t) => knock(b, 0, t, 430, .34, .4)],
+  move: [.3, (b, t, r) => put(b, 0, t, r, .85)],
+  capture: [.38, (b, t, r) => { hit(b, 0, t, r, .5, { size: 1.75, soft: .8, click: 1.8 }); put(b, .055, t, r, 1, { size: .9 }); }],
+  castle: [.46, (b, t, r) => { put(b, 0, t, r, .85, { size: .92 }); put(b, .15, t, r, .75, { size: 1.08 }); }],
+  check: [.42, (b, t, r) => { put(b, 0, t, r, .95, { size: 1.05, soft: .85 }); put(b, .105, t, r, .8, { size: 1.18, soft: .85 }); }],
+  mate: [.95, (b, t, r) => { put(b, 0, t, r, 1, { size: .8 }); [[.27, .75], [.40, .5], [.49, .33], [.555, .2], [.60, .12]].forEach(([s, g]) => hit(b, s, t, r, g, { size: 1.12, soft: 1.1 })); }],  // король падает на доску
+  promote: [.5, (b, t, r) => { put(b, 0, t, r, .65, { size: 1.2 }); put(b, .13, t, r, .95, { size: .85 }); }],
+  draw: [.6, (b, t, r) => { put(b, 0, t, r, .6, { soft: 1.4 }); put(b, .23, t, r, .6, { soft: 1.4 }); }],
+  select: [.14, (b, t, r) => hit(b, 0, t, r, .26, { size: 1.5, soft: 1.2, click: .6 })],
+  illegal: [.32, (b, t, r) => { hit(b, 0, t, r, .6, { size: .7, soft: 2, click: .2 }); hit(b, .1, t, r, .5, { size: .66, soft: 2, click: .2 }); }],
+  nav: [.16, (b, t, r) => hit(b, 0, t, r, .42, { size: 1.15, soft: 1.1, click: .7 })],
 };
-export function renderSound(name, themeName) {
-  const [dur, draw] = RECIPES[name], b = new Float32Array(Math.ceil(dur * RATE));
-  draw(b, SOUND_THEMES[themeName] || SOUND_THEMES['Дерево']);
-  const tail = Math.floor(.02 * RATE);
+export function renderSound(name, themeName, variant = 0) {
+  const [dur, draw] = RECIPES[name], dry = new Float32Array(Math.ceil((dur + .05) * RATE));
+  draw(dry, SOUND_THEMES[themeName] || SOUND_THEMES['Дерево'], dice(variant * 31 + name.length * 101 + name.charCodeAt(0)));
+  // стол и комната: несколько тихих глухих отражений
+  const b = dry.slice();
+  for (const [delay, gain] of [[.0071, .16], [.0127, .11], [.0213, .07], [.0341, .04]]) {
+    const d = Math.floor(delay * RATE);
+    let low = 0;
+    for (let i = d; i < b.length; i++) { low += (dry[i - d] - low) * .12; b[i] += low * gain; }
+  }
+  const tail = Math.floor(.03 * RATE);
   for (let i = 0; i < b.length; i++) b[i] = Math.tanh(b[i]) * Math.min(1, (b.length - 1 - i) / tail);
   return b;
 }
@@ -66,14 +85,14 @@ export function soundOf(move, after) {
 }
 
 export const sound = {
-  settings: null, ctx: null, cache: new Map(), playing: null, at: 0,
+  settings: null, ctx: null, cache: new Map(), playing: null, at: 0, turn: 0,
   init(settings) {
     this.settings = settings;
     // браузер разрешает звук только после касания; готовим его заранее, чтобы первый ход не опоздал
     const wake = () => {
       if (!settings.sound) return;
       this.wake();
-      Object.keys(RECIPES).forEach((name, i) => setTimeout(() => this.buffer(name), 30 * i));  // по одному, чтобы касание не подвисало
+      Object.keys(RECIPES).forEach((name, i) => setTimeout(() => { for (let v = 0; v < VARIANTS; v++) this.buffer(name, v); }, 40 * i));  // по одному, чтобы касание не подвисало
     };
     for (const type of ['pointerdown', 'touchend', 'keydown']) addEventListener(type, wake, { capture: true, passive: true });
   },
@@ -84,10 +103,10 @@ export const sound = {
     if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});  // iPhone останавливает звук после звонка
     return this.ctx;
   },
-  buffer(name) {
-    const theme = this.settings.soundTheme, key = `${theme}/${name}`;
+  buffer(name, variant) {
+    const theme = this.settings.soundTheme, key = `${theme}/${name}/${variant}`;
     if (!this.cache.has(key)) {
-      const data = renderSound(name, theme), b = this.ctx.createBuffer(1, data.length, RATE);
+      const data = renderSound(name, theme, variant), b = this.ctx.createBuffer(1, data.length, RATE);
       b.copyToChannel ? b.copyToChannel(data, 0) : b.getChannelData(0).set(data);
       this.cache.set(key, b);
     }
@@ -107,7 +126,8 @@ export const sound = {
       p.setTargetAtTime(0, c.currentTime, .008);
       try { this.playing.src.stop(c.currentTime + .05); } catch { /* уже закончился */ }
     }
-    src.buffer = this.buffer(name);
+    this.turn = (this.turn + 1 + Math.floor(Math.random() * (VARIANTS - 1))) % VARIANTS;  // тот же вариант два раза подряд не звучит
+    src.buffer = this.buffer(name, this.turn);
     g.gain.value = gain;
     src.connect(g).connect(c.destination);
     const me = this.playing = { src, g, name };
