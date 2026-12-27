@@ -8,8 +8,8 @@ const $ = s => document.querySelector(s);
 // ---------- Аккаунт ----------
 export const account = {
   mode: 'in',
-  init({ toast, show }) {
-    Object.assign(this, { toast, show });
+  init({ toast, show, numbers }) {
+    Object.assign(this, { toast, show, numbers });
     cloud.onUpdate = () => this.render();
     document.addEventListener('submit', async e => {
       const f = e.target;
@@ -26,7 +26,25 @@ export const account = {
     });
   },
   html() { return cloud.enabled ? '<div class="card" id="account"></div>' : ''; },
+  // Фото берётся только с серверов Google; пока его нет, видна первая буква имени
+  face(size) {
+    const m = cloud.me, name = m?.name || cloud.email, url = m?.avatar || '';
+    return `<span class="face" style="width:${size}px;height:${size}px;font-size:${size * .45}px" aria-hidden="true">${esc(name.slice(0, 1).toUpperCase())}${url.startsWith('https://lh3.googleusercontent.com/') ? `<img src="${esc(url)}" alt="" referrerpolicy="no-referrer">` : ''}</span>`;
+  },
+  // Что сейчас с входом: «подключён» пишется только после ответа сервера
+  status() {
+    const m = cloud.me;
+    if (!cloud.session) return 'Гость';
+    if (!m) return cloud.state ? 'Вход сохранён, но сервер сейчас не отвечает' : 'Проверяю вход…';
+    return m.blocked ? 'Заблокирован' : m.admin ? 'Администратор, полный доступ' : 'Активен, полный доступ';
+  },
   render() {
+    const button = $('#me');
+    if (button) button.innerHTML = cloud.session ? this.face(36) : 'Войти';
+    this.drawCard();
+    if ($('#view-profile') && !$('#view-profile').hidden) this.drawProfile();
+  },
+  drawCard() {
     const box = $('#account');
     if (!box) return;
     if (!cloud.session) {
@@ -34,35 +52,57 @@ export const account = {
       this.drawLogin(box);
       return;
     }
-    if (box.querySelector('#new-password input:focus')) { const s = $('#sync-state'); if (s) s.textContent = cloud.state; return; }
     const m = cloud.me;
-    box.innerHTML = `<h2>Аккаунт</h2><p class="ellipsis"><b>${esc(cloud.email)}</b></p>
-      ${m ? (m.blocked ? '<p>Аккаунт заблокирован. Партии на этом устройстве остаются доступны.</p>'
-        : `<p class="small">${m.pro ? `Pro до ${day(m.pro_until)}` : 'Бесплатный'} · партий в аккаунте: ${m.games} из ${m.limit}</p>`) : ''}
-      <p class="muted small" id="sync-state">${esc(cloud.state)}</p>
-      <div class="row wrap">${m?.admin ? '<button class="primary" data-c="admin">Управление игроками</button>' : ''}${m?.blocked ? '' : '<button data-c="sync">Синхронизировать</button>'}<button data-c="out">Выйти</button></div>
-      <details style="margin-top:10px"><summary class="muted" style="min-height:32px">Пароль и удаление</summary>
+    box.innerHTML = `<h2>Аккаунт</h2><div class="row">${this.face(44)}<div class="grow"><b class="ellipsis" style="display:block">${esc(m?.name || cloud.email)}</b><span class="muted small ellipsis" style="display:block">${esc(this.status())}</span></div></div>
+      <p class="muted small" style="margin:8px 0">${esc(cloud.state)}</p>
+      <div class="row wrap"><button class="primary" data-c="profile">Профиль</button>${m?.admin ? '<button data-c="admin">Управление игроками</button>' : ''}${m?.blocked ? '' : '<button data-c="sync">Синхронизировать</button>'}</div>`;
+    box.onclick = e => this.click(e);
+    this.watchFace(box);
+  },
+  watchFace(box) { box.querySelectorAll('.face img').forEach(i => { i.onerror = () => i.remove(); }); },
+  async click(e) {
+    const c = e.target.closest('[data-c]')?.dataset.c;
+    try {
+      if (c === 'admin' || c === 'profile') this.show(c);
+      if (c === 'back' || c === 'login') this.show('settings');
+      if (c === 'sync') await cloud.refresh();
+      if (c === 'add') await cloud.addAll();
+      if (c === 'out') { await cloud.signOut(); this.show('settings'); this.toast('Вы вышли. Партии на этом устройстве остались.'); }
+      if (c === 'delete' && confirm('Удалить аккаунт и все партии на сервере? Отменить это нельзя. Партии на этом устройстве останутся.')) { await cloud.deleteAccount(); this.show('settings'); this.toast('Аккаунт удалён'); }
+    } catch (err) { this.toast(err.message); }
+  },
+  async drawProfile() {
+    const box = $('#view-profile'), m = cloud.me;
+    if (!cloud.session) { box.innerHTML = '<h1>Профиль</h1><div class="card"><p>Вы не вошли. Анализ работает и без аккаунта.</p><button class="primary" data-c="login">Войти</button></div>'; box.onclick = e => this.click(e); return; }
+    if (box.querySelector('#new-password input:focus')) { const s = $('#sync-state'); if (s) s.textContent = cloud.state; return; }
+    const ask = this.asked = {}, s = await this.numbers(), outside = m && !m.blocked && !cloud.busy ? (await cloud.outside()).length : 0;
+    if (ask !== this.asked) return;
+    const open = box.querySelector('details')?.open, tile = (t, v) => `<div class="card tile" style="margin:0"><span class="muted small">${t}</span><strong>${v}</strong></div>`;
+    box.innerHTML = `<div class="row"><button data-c="back" aria-label="Назад к настройкам">‹</button><h1 class="grow">Профиль</h1></div>
+      <div class="card"><div class="row" style="gap:14px">${this.face(72)}<div class="grow"><b style="font-size:19px;overflow-wrap:anywhere">${esc(m?.name || cloud.email.split('@')[0])}</b><br><span class="muted" style="overflow-wrap:anywhere">${esc(cloud.email)}</span></div></div>
+        <dl><dt>Статус</dt><dd>${esc(this.status())}</dd><dt>Вход</dt><dd>${m ? (m.google ? 'через Google' : 'по почте и паролю') : '–'}</dd><dt>Регистрация</dt><dd>${day(m?.created_at)}</dd>
+          <dt>В облаке</dt><dd>${m ? `партий: ${m.games} из ${m.limit}` : '–'}</dd><dt>Синхронизация</dt><dd id="sync-state">${esc(cloud.state || '–')}</dd></dl>
+        ${m?.blocked ? '<p style="margin-top:10px">Синхронизация остановлена. Партии на этом устройстве остаются доступны.</p>' : ''}
+        <div class="row wrap" style="margin-top:12px">${m?.blocked ? '' : '<button class="primary" data-c="sync">Синхронизировать</button>'}${outside ? `<button data-c="add">Добавить партии с устройства: ${outside}</button>` : ""}<button data-c="out">Выйти</button></div></div>
+      <div class="two" style="margin-bottom:12px">${tile('Разобрано партий', s.done)}${tile('Средняя точность', s.accuracy)}${tile('Средний уровень игры', s.elo)}${tile('Глубоких разборов', s.deep)}</div>
+      <div class="card">Победы <b>${s.win}</b> · ничьи <b>${s.draw}</b> · поражения <b>${s.loss}</b>${s.opening ? `<br><span class="muted">Чаще всего: ${esc(s.opening)}</span>` : ''}
+        <p class="muted small" style="margin:8px 0 0">Точность, уровень и результаты считаются по партиям, где указан ваш цвет. Уровень – оценка качества ходов, а не рейтинг Chess.com или FIDE.</p></div>
+      <div class="card"><h2>Что сохраняется в аккаунте</h2><p class="muted small" style="margin:0">Партии с разбором, статистика, настройки приложения и Stockfish, ники и сохранённые дебюты. После переустановки войдите снова, и всё вернётся.</p></div>
+      <div class="card"><details ${open ? 'open' : ''}><summary class="muted" style="min-height:32px">Пароль и удаление</summary>
         <form id="new-password" class="row" style="margin:8px 0"><input type="text" name="username" autocomplete="username" value="${esc(cloud.email)}" hidden><input class="grow" type="password" name="password" minlength="8" maxlength="72" required autocomplete="new-password" placeholder="Новый пароль" aria-label="Новый пароль"><button class="primary">Сменить</button></form>
-        <button class="danger" data-c="delete">Удалить аккаунт</button></details>`;
-    box.onclick = async e => {
-      const c = e.target.closest('[data-c]')?.dataset.c;
-      try {
-        if (c === 'admin') this.show('admin');
-        if (c === 'sync') await cloud.refresh();
-        if (c === 'out') await cloud.signOut();
-        if (c === 'delete' && confirm('Удалить аккаунт и все партии на сервере? Отменить это нельзя. Партии на этом устройстве останутся.')) { await cloud.deleteAccount(); this.toast('Аккаунт удалён'); }
-      } catch (err) { this.toast(err.message); }
-    };
+        ${m?.google ? '<p class="muted small">Для входа через Google пароль не нужен. Это пароль только для Chess Insight.</p>' : ''}<button class="danger" data-c="delete">Удалить аккаунт</button></details></div>`;
+    box.onclick = e => this.click(e);
+    this.watchFace(box);
   },
   drawLogin(box) {
     const isNew = this.mode === 'up';
-    box.innerHTML = `<h2>Аккаунт</h2><p class="muted small">Нужен, чтобы история была на всех ваших устройствах. Анализ работает и без него.</p>
+    box.innerHTML = `<h2>Аккаунт</h2><p class="muted small">После входа история, настройки и статистика хранятся в облаке и есть на всех ваших устройствах, а в «Дебютах» видны ваши партии. Всё бесплатно. Анализ работает и без аккаунта.</p>
       <div class="seg"><button data-m="in" aria-pressed="${!isNew}">Вход</button><button data-m="up" aria-pressed="${isNew}">Регистрация</button></div>
       <button data-c="google" id="google" style="width:100%;background:#fff;color:#1f1f1f;font-weight:600;margin-bottom:10px" ${cloud.google ? '' : 'hidden'}>Войти через Google</button>
       <form id="login"><input name="email" type="email" required maxlength="200" autocomplete="username" autocapitalize="none" placeholder="Почта" aria-label="Почта">
         <input name="password" type="password" required minlength="8" maxlength="72" autocomplete="${isNew ? 'new-password' : 'current-password'}" placeholder="Пароль${isNew ? ', от 8 символов' : ''}" aria-label="Пароль" style="margin:8px 0">
         <button class="primary" style="width:100%">${isNew ? 'Создать аккаунт' : 'Войти'}</button></form>
-      ${isNew ? '<p class="muted small" style="margin:8px 0 0">На сервере хранятся почта, время последнего входа и ваши партии. Пароль записывается только в виде хеша. <a href="privacy.html" style="color:inherit">Подробнее</a>. На почту придёт письмо со ссылкой для подтверждения.</p>' : '<button class="plain muted small" data-c="forgot">Забыли пароль?</button>'}`;
+      ${isNew ? '<p class="muted small" style="margin:8px 0 0">На сервере хранятся почта, время последнего входа, настройки и ваши партии. Пароль записывается только в виде хеша. <a href="privacy.html" style="color:inherit">Подробнее</a>. На почту придёт письмо со ссылкой для подтверждения.</p>' : '<button class="plain muted small" data-c="forgot">Забыли пароль?</button>'}`;
     cloud.hasGoogle().then(on => { const b = $('#google'); if (b) b.hidden = !on; });
     box.onclick = async e => {
       if (e.target.dataset.c === 'google') { location.href = cloud.googleUrl(); return; }

@@ -87,11 +87,11 @@ class Engine {
   }
 }
 
-// Один или два движка: на телефоне два потока считают партию почти вдвое быстрее
+// Несколько движков: на телефоне два считают партию почти вдвое быстрее, на мощном компьютере – три
 export class EnginePool {
   constructor() { this.engines = []; this.jobs = new Set(); }
   engine(i) { return this.engines[i] ||= new Engine(); }
-  get size() { return (navigator.hardwareConcurrency || 2) >= 4 ? 2 : 1; }
+  get size() { const n = navigator.hardwareConcurrency || 2; return n >= 8 && matchMedia('(pointer: fine)').matches ? 3 : n >= 4 ? 2 : 1; }
 
   cancel() {
     for (const s of this.jobs) { s.cancelled = true; s.stop?.(); }

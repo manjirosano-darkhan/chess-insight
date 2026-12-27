@@ -43,7 +43,7 @@ export function evalText(ev) {
   return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}`;
 }
 
-const moveAccuracy = loss => Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * Math.max(0, loss)) - 3.1669));
+export const moveAccuracy = loss => Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * Math.max(0, loss)) - 3.1669));
 
 export function gameAccuracy(wins, white) {
   const n = wins.length - 1;
@@ -334,6 +334,28 @@ export class Session {
   moveNumber(ply) { return +this.fens[ply].split(' ')[5]; }
   label(ply) { return `${this.moveNumber(ply)}${this.whiteToMove(ply) ? '.' : '…'} ${this.sans[ply]}`; }
   get missing() { return this.fens.map((_, i) => i).filter(i => !this.positions[i]); }
+  todo(mode) { return mode === 'deep' ? this.fens.map((_, i) => i).filter(i => !this.positions[i]?.deep) : this.missing; }
+  // Каким режимом посчитана вся партия; null – посчитана не вся
+  get mode() { return this.missing.length ? null : this.todo('deep').length ? 'quick' : 'deep'; }
+  // Обычная достигнутая глубина и число перепроверенных позиций
+  get depths() {
+    const all = Object.values(this.positions).filter(p => p.lines.length), sorted = all.map(p => p.depth).sort((a, b) => a - b);
+    return { usual: sorted[sorted.length >> 1] || 0, checked: all.filter(p => p.checked).length };
+  }
+  // Позиции, от которых зависят спорные категории: особые ходы, ошибки и потери у самой границы категорий
+  critical() {
+    const weight = new Map();
+    for (const r of Object.values(this.reports)) {
+      if (r.quality === 'forced') continue;
+      const edge = Math.min(...[T.excellent, T.good, T.inaccuracy, T.mistake].map(t => Math.abs(r.winLoss - t)));
+      let w = ['brilliant', 'great', 'difficult', 'tricky', 'miss'].includes(r.quality) ? 3 : 0;
+      if (ERRORS.includes(r.quality)) w = Math.max(w, 2 + r.winLoss / 20);
+      if (r.winLoss > 1 && edge < 1.2) w = Math.max(w, 2 - edge / 2);
+      if (!w || (r.isBook && w < 2.5)) continue;
+      for (const ply of [r.ply, r.ply + 1]) if (this.positions[ply].lines.length && !this.positions[ply].checked) weight.set(ply, Math.max(w, weight.get(ply) || 0));
+    }
+    return [...weight].sort((a, b) => b[1] - a[1]).slice(0, Math.ceil(this.fens.length * .45)).map(([ply]) => ply);
+  }
   setPosition(ply, data) {
     this.positions[ply] = data;
     return [ply - 1, ply, ply + 1].filter(i => this.review(i));
@@ -372,7 +394,7 @@ export class Session {
   summary() {
     const complete = !this.missing.length;
     return {
-      complete, accuracy: this.accuracy(), eco: this.theory.eco, opening: this.theory.opening,
+      complete, mode: this.mode, accuracy: this.accuracy(), eco: this.theory.eco, opening: this.theory.opening,
       moves: Object.values(this.reports).map(r => [r.ply, r.white ? 1 : 0, r.category, r.tag]),
     };
   }

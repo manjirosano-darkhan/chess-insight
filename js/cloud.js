@@ -36,6 +36,7 @@ const queue = {
 
 export const cloud = {
   enabled: !!CLOUD_URL, me: null, state: '', busy: false, onUpdate: () => {}, onGames: () => {}, isBusy: () => false,
+  prefs: null,  // { get, apply, forget } – настройки приложения
   get session() { return read('cloud-session', null); },
   get email() { return this.session?.email || ''; },
 
@@ -80,11 +81,18 @@ export const cloud = {
     if (sync?.user !== d.user.id) {
       write('sync-state', { user: d.user.id, since: null, seen: {} });
       write('sync-queue', null);
+      this.prefs?.forget();  // у нового аккаунта главнее его собственные настройки
       const local = await store.all();
       if (local.length && confirm(`На этом устройстве есть партии: ${local.length}. Добавить их в аккаунт?`)) local.forEach(g => queue.add(g.id, 'put'));
     }
     await this.refresh();
   },
+  // Партии этого устройства, которых нет в аккаунте (человек отказался добавить их при входе)
+  async outside() {
+    const seen = read('sync-state', null)?.seen || {}, wait = queue.all();
+    return (await store.all()).filter(g => !seen[g.id] && !wait[g.id]);
+  },
+  async addAll() { for (const g of await this.outside()) queue.add(g.id, 'put'); await this.refresh(); },
   async signOut() {
     const token = this.session?.access;
     write('cloud-session', null);
@@ -121,7 +129,20 @@ export const cloud = {
     if (!this.enabled || !this.session) return;
     try { this.me = await this.rpc('me'); } catch (e) { this.state = e.message; this.onUpdate(); return; }
     this.onUpdate();
-    if (!this.me.blocked) await this.sync();
+    if (this.me.blocked) return;
+    await this.syncPrefs().catch(() => {});  // не вышло – отправятся при следующем обращении
+    await this.sync();
+  },
+  // Настройки: побеждает последнее изменение
+  async syncPrefs() {
+    if (!this.prefs || !this.session || !this.me || this.me.blocked) return;
+    const mine = this.prefs.get(), theirs = this.me.settings;
+    if (theirs && (theirs.updated || 0) > (mine.updated || 0)) this.prefs.apply(theirs);
+    else if (!theirs || (mine.updated || 0) > (theirs.updated || 0)) { await this.rpc('save_settings', { p_settings: mine }); if (this.me) this.me.settings = mine; }
+  },
+  prefsLater() {
+    clearTimeout(this.prefsTimer);
+    if (this.session) this.prefsTimer = setTimeout(() => this.syncPrefs().catch(() => {}), 1500);
   },
 
   later() {

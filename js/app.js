@@ -1,20 +1,46 @@
 import { Chess } from '../lib/chess.js';
 import { BY_KEY, CATEGORIES, ERRORS, START, Session, TAGS, evalText, sanLine, sanOf, tryMove } from './core.js';
-import { Openings } from './openings.js';
+import { Openings, keyOf } from './openings.js';
 import { EnginePool } from './engine.js';
 import { exportPgn, gameSource, parsePgn, store } from './games.js';
 import { Board, THEMES, badge, graphSvg } from './board.js';
 import { cloud } from './cloud.js';
 import { account, admin } from './account.js';
+import { SOUNDS, SOUND_THEMES, sound, soundOf } from './sound.js';
+import { MIN_MOVES, PHASES, TYPICAL_ERROR, performance as rate } from './performance.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const pct = (v, d = 0) => `${(v * 100).toFixed(d)}%`;
 
-const DEFAULTS = { depth: 16, time: 1.5, multipv: 3, theme: 'Графит', arrows: true, legal: true, coords: true, animate: true, live: true, nicks: [], site: 'chesscom', nick: '' };
+const DEFAULTS = {
+  mode: 'quick', depth: 16, time: 1.5, multipv: 3, deepDepth: 20, deepTime: 4, deepMultipv: 4, critical: true, live: true,
+  theme: 'Графит', arrows: true, legal: true, coords: true, animate: true,
+  sound: true, volume: 60, volMoves: 90, volEvents: 80, soundTheme: 'Дерево', nicks: [], site: 'chesscom', nick: '', lines: [], updated: 0,
+};
+const TEXT = ['theme', 'soundTheme', 'mode'];
+const MODES = { quick: 'Быстрый анализ', deep: 'Глубокий анализ' };
 const settings = { ...DEFAULTS };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('settings') || '{}')); } catch { /* повреждённые настройки заменяются обычными */ }
-const save = () => { try { localStorage.setItem('settings', JSON.stringify(settings)); } catch { /* частный режим */ } };
+const keep = () => { try { localStorage.setItem('settings', JSON.stringify(settings)); } catch { /* частный режим */ } };
+const save = () => { settings.updated = Date.now(); keep(); cloud.prefsLater(); };
+cloud.prefs = {
+  get: () => Object.fromEntries(Object.keys(DEFAULTS).map(k => [k, settings[k]])),
+  apply(from) {
+    for (const k of Object.keys(DEFAULTS)) if (typeof from[k] === typeof DEFAULTS[k] && Array.isArray(from[k]) === Array.isArray(DEFAULTS[k])) settings[k] = from[k];
+    keep();
+    if (view === 'settings') options.render();
+    if (view === 'openings') explorer.render();
+    if (view === 'analysis' && !analysis.running) analysis.refresh(false);
+  },
+  forget() { settings.updated = 0; keep(); },
+};
+// Итог партии для истории: вместе с уровнем игры, если его можно оценить
+function summarize(s) {
+  const sum = s.summary(), short = p => p.elo ? [p.elo, p.low, p.high] : null;
+  if (sum.complete) sum.perf = { white: short(rate(s, true)), black: short(rate(s, false)) };
+  return sum;
+}
 
 let toastTimer;
 function toast(text, action) {
@@ -27,15 +53,21 @@ function toast(text, action) {
 }
 window.addEventListener('unhandledrejection', e => toast(e.reason?.message || 'Что-то пошло не так'));
 
+sound.init(settings);
+function moveSound(fen, uci, level) {
+  const b = new Chess(fen), m = tryMove(b, uci);
+  if (m) sound.play(soundOf(m, b), level);
+}
+
 const pool = new EnginePool();
 let openings, view = 'games';
 
 function show(name) {
   view = name;
   document.querySelectorAll('main > section').forEach(s => { s.hidden = s.id !== `view-${name}`; });
-  document.querySelectorAll('#nav button').forEach(b => b.dataset.view === (name === 'admin' ? 'settings' : name) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  document.querySelectorAll('#nav button').forEach(b => b.dataset.view === (['admin', 'profile'].includes(name) ? 'settings' : name) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   scrollTo(0, 0);
-  ({ games: () => games.history(), analysis: () => analysis.refresh(false), openings: () => explorer.render(), stats: () => stats.render(), settings: () => options.render(), admin: () => admin.render() })[name]();
+  ({ games: () => games.history(), analysis: () => analysis.refresh(false), openings: () => explorer.render(), stats: () => stats.render(), settings: () => options.render(), admin: () => admin.render(), profile: () => account.drawProfile() })[name]();
 }
 $('#nav').onclick = e => { const b = e.target.closest('button'); if (b) show(b.dataset.view); };
 
@@ -46,7 +78,7 @@ const players = g => `${esc(g.white)} – ${esc(g.black)}`;
 const games = {
   source: null, found: [], list: [],
   init() {
-    $('#view-games').innerHTML = `<h1>Chess Insight</h1>
+    $('#view-games').innerHTML = `<div class="row"><h1 class="grow">Chess Insight</h1>${cloud.enabled ? '<button id="me" aria-label="Профиль"></button>' : ''}</div>
       <div class="card"><h2>Новая партия</h2>
         <div class="seg" id="site">${[['chesscom', 'Chess.com'], ['lichess', 'Lichess'], ['pgn', 'PGN']].map(([k, t]) => `<button data-k="${k}">${t}</button>`).join('')}</div>
         <div id="by-nick"><form class="row" id="nick-form"><input id="nick" class="grow" placeholder="Ник" aria-label="Ник" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search"><button class="primary">Найти</button></form>
@@ -60,6 +92,7 @@ const games = {
       <div class="card"><div class="row"><h2 class="grow">История</h2><button id="run-all" class="small" hidden></button></div>
         <input id="search" type="search" placeholder="Поиск: игрок, дебют, дата" aria-label="Поиск по истории" hidden><div id="history"></div></div>`;
     $('#nick').value = settings.nick;
+    if ($('#me')) $('#me').onclick = () => show(cloud.session ? 'profile' : 'settings');
     $('#site').onclick = e => { const k = e.target.dataset.k; if (k) { settings.site = k; save(); this.site(); } };
     $('#nick-form').onsubmit = e => { e.preventDefault(); this.find(); };
     $('#pgn').oninput = () => this.preview();
@@ -173,7 +206,7 @@ const games = {
       const a = g.summary?.complete ? g.summary.accuracy : null;
       return `<button class="item" data-id="${esc(g.id)}"><span class="res ${outcome(g)}"></span><span class="grow"><span class="ellipsis" style="display:block">${players(g)}</span>
         <span class="muted small ellipsis" style="display:block">${esc(g.result)} · ${esc(g.date || 'без даты')}${g.summary?.opening ? ` · ${esc(g.summary.opening)}` : ''}</span></span>
-        <span class="small" style="text-align:right">${a && a.black !== null ? `${a.white.toFixed(0)}% / ${a.black.toFixed(0)}%` : '<span class="muted">нет анализа</span>'}</span></button>`;
+        <span class="small" style="text-align:right">${a && a.black !== null ? `${a.white.toFixed(0)}% / ${a.black.toFixed(0)}%<br><span class="muted">${g.summary.mode === 'deep' ? 'глубокий' : 'быстрый'}</span>` : '<span class="muted">нет анализа</span>'}</span></button>`;
     }).join('') || `<p class="muted">${this.list.length ? 'Ничего не найдено.' : 'Здесь появятся ваши партии. Они хранятся на этом устройстве, а если войти в аккаунт – и в нём.'}</p>`;
   },
 };
@@ -192,7 +225,7 @@ const analysis = {
         <svg class="graph" id="graph" viewBox="0 0 300 84" preserveAspectRatio="none" role="img" aria-label="График преимущества"></svg></div>
       <div class="side"><div class="card" id="status"></div>
         <div class="seg" id="tabs"><button data-tab="review">Разбор</button><button data-tab="moves">Ходы</button><button data-tab="report">Отчёт</button></div><div id="panel"></div></div></div>`;
-    this.board = new Board($('#board'), { settings, onMove: u => this.play(u) });
+    this.board = new Board($('#board'), { settings, onMove: u => this.play(u), onEvent: e => sound.play(e) });
     $('.controls').onclick = e => this.command(e.target.closest('button')?.dataset.go);
     $('#tabs').onclick = e => { if (e.target.dataset.tab) { this.tab = e.target.dataset.tab; this.panel(); } };
     $('#graph').onclick = e => {
@@ -202,7 +235,7 @@ const analysis = {
     };
     $('#status').onclick = e => {
       const a = e.target.closest('button')?.dataset.a;
-      if (a) ({ start: () => this.start(), stop: () => this.stop(), share: () => this.share(), remove: () => this.remove(), clear: () => this.reset(), color: () => this.color() })[a]();
+      if (a) ({ quick: () => this.start('quick'), deep: () => this.start('deep'), stop: () => this.stop(), share: () => this.share(), remove: () => this.remove(), clear: () => this.reset(), color: () => this.color() })[a]();
     };
     $('#panel').onclick = e => {
       const b = e.target.closest('button');
@@ -210,6 +243,7 @@ const analysis = {
       if (b.dataset.ply) this.go(+b.dataset.ply);
       else if (b.dataset.uci) this.play(b.dataset.uci);
       else if (b.dataset.best) { this.ply--; this.variation = []; this.play(b.dataset.best); }
+      else if (b.dataset.recheck) this.recheck();
       else if (b.dataset.leave) { this.variation = []; this.refresh(); }
     };
     document.addEventListener('keydown', e => {
@@ -222,7 +256,7 @@ const analysis = {
     const s = this.session;
     if (cmd === 'flip') { this.board.flip(); this.names(); this.evalBar(this.data()); }
     if (cmd === 'first') this.go(0);
-    if (cmd === 'back') { if (this.variation.length) { this.variation.pop(); this.refresh(); } else if (this.ply) this.go(this.ply - 1); }
+    if (cmd === 'back') { if (this.variation.length) { this.variation.pop(); sound.play('nav'); this.refresh(); } else if (this.ply) this.go(this.ply - 1); }
     if (cmd === 'next' && s && !this.variation.length && this.ply < s.moves.length) this.go(this.ply + 1);
     if (cmd === 'last' && s) this.go(s.moves.length);
   },
@@ -236,7 +270,7 @@ const analysis = {
     this.tab = 'review';
     this.board.flipped = game.color === 'black';
     show('analysis');
-    if (analyse && this.session.missing.length) this.start();
+    if (analyse && this.session.missing.length) this.start(settings.mode);
   },
   async reset() {
     await this.stop();
@@ -244,48 +278,79 @@ const analysis = {
     this.board.flipped = false;
     this.refresh(false);
   },
-  async start() {
+  // Глубокий режим: сначала все позиции, затем второй проход по критическим
+  async start(mode) {
     if (!this.session) {
       if (!this.variation.length) return;
       const g = await store.add({ white: 'Белые', black: 'Чёрные', result: '*', date: new Date().toISOString().slice(0, 10).replace(/-/g, '.'), startFen: START, moves: [...this.variation] }, null);
-      return this.open(g.id, true);
+      await this.open(g.id);
     }
-    const s = this.session, missing = s.missing;
-    if (this.running || !missing.length) return;
+    const s = this.session, deep = mode === 'deep', stages = [{ list: () => s.todo(mode),
+      opts: deep ? { depth: settings.deepDepth, time: settings.deepTime, multipv: settings.deepMultipv } : { depth: settings.depth, time: settings.time, multipv: settings.multipv }, mark: deep ? { deep: true } : {} }];
+    if (deep && settings.critical && !s.game.checked) {
+      stages.push({ list: () => s.critical(), title: 'Перепроверка спорных ходов: ', opts: { depth: settings.deepDepth + 4, time: settings.deepTime * 2.5, multipv: settings.deepMultipv }, mark: { deep: true, checked: true },
+        after: () => { s.game.checked = true; } });
+    }
+    s.game.want = mode;
+    if (!await this.work(stages, MODES[mode])) return;
+    if (this.batch.length) { this.open(this.batch.shift(), true); return; }
+    this.tab = 'report';
+    if (view === 'analysis') this.refresh(false);
+    navigator.storage?.persist?.();
+  },
+  // Повторный, более глубокий расчёт одного хода
+  async recheck() {
+    const s = this.session, ply = this.ply - 1, old = s?.reports[ply];
+    if (!old || this.running) return;
+    const list = [ply, ply + 1].filter(i => s.positions[i].lines.length), depth = Math.max(...list.map(i => s.positions[i].depth));
+    const ok = await this.work([{ list: () => list, title: `Перепроверка ${s.label(ply)}: `, opts: { depth: Math.max(depth, settings.deepDepth) + 4, time: Math.max(6, settings.deepTime * 2.5), multipv: settings.deepMultipv }, mark: { checked: true } }], 'Перепроверка хода');
+    if (view === 'analysis') this.refresh(false);
+    if (!ok) return;
+    const now = s.reports[ply];
+    toast(now.category === old.category ? `Проверено глубже: оценка «${BY_KEY[now.category].ru}» подтвердилась` : `Проверено глубже: было «${BY_KEY[old.category].ru}», стало «${BY_KEY[now.category].ru}»`);
+  },
+  // Возвращает true, если всё посчитано до конца
+  async work(stages, title) {
+    const s = this.session;
+    if (this.running) return false;
     const run = ++this.run;
-    this.running = true;
-    this.variation = [];
-    this.liveFen = null;
+    Object.assign(this, { running: true, title, variation: [], liveFen: null, count: [0, 1] });
     const lock = await navigator.wakeLock?.request('screen').catch(() => null);  // экран не гаснет во время анализа
-    if (run !== this.run) { lock?.release(); return; }
+    if (run !== this.run) { lock?.release(); return false; }
     this.refresh(false);
-    const opts = { depth: settings.depth, time: settings.time, multipv: settings.multipv };
-    s.game.depth = settings.depth;
     let complete = false;
     this.finished = (async () => {
       try {
-        complete = await pool.game(s.fens, missing, opts, {
-          onProgress: (ply, p) => { if (run === this.run) this.progress(`Позиция ${ply + 1} из ${s.fens.length} · глубина ${p.depth} · ${evalText(p.eval)}`); },
-          onPosition: async (ply, data) => {
-            s.setPosition(ply, data);
-            s.game.summary = s.summary();
-            await store.put(s.game);
-            if (run === this.run) this.arrived(ply);
-          },
-        });
+        for (const { list, opts, mark, title: stage = '', after } of stages) {
+          const plies = list();
+          this.count = [0, plies.length];
+          complete = !plies.length || await pool.game(s.fens, plies, opts, {
+            onProgress: (ply, p) => { if (run === this.run) this.progress(`${stage}позиция ${Math.min(this.count[0] + 1, plies.length)} из ${plies.length} · глубина ${p.depth} · ${evalText(p.eval)}`); },
+            onPosition: async (ply, data) => {
+              const old = s.positions[ply], keep = old && old.lines.length && old.depth > data.depth;  // не заменять более глубокий расчёт мелким
+              s.setPosition(ply, { ...(keep ? old : data), ...(old?.deep && { deep: true }), ...(old?.checked && { checked: true }), ...mark });
+              this.count[0]++;
+              s.game.depth = Math.max(s.game.depth || 0, opts.depth);
+              s.game.summary = summarize(s);
+              await store.put(s.game);
+              if (run === this.run) this.arrived(ply);
+            },
+          });
+          if (!complete) break;
+          if (after) { after(); await store.put(s.game); }
+        }
       } catch (e) {
+        complete = false;
         pool.reset();
         this.batch = [];
         toast(e.message);
       } finally { lock?.release(); }
     })();
     await this.finished;
-    if (run !== this.run) return;
+    if (run !== this.run) return false;
     this.running = false;
-    if (complete && this.batch.length) return this.open(this.batch.shift(), true);
-    if (complete) this.tab = 'report';
-    if (view === 'analysis') this.refresh(false);
-    if (complete) navigator.storage?.persist?.();
+    if (!complete && view === 'analysis') this.refresh(false);
+    return complete;
   },
   async stop() {
     if (!this.running) { pool.cancel(); this.liveFen = null; return; }
@@ -305,7 +370,7 @@ const analysis = {
   },
   progress(text) {
     const bar = $('#status progress');
-    if (bar) bar.value = this.session.fens.length - this.session.missing.length;
+    if (bar) [bar.value, bar.max] = this.count;
     if (text && $('#status-text')) $('#status-text').textContent = text;
   },
   async remove() {
@@ -339,14 +404,19 @@ const analysis = {
     this.variation.forEach(u => tryMove(b, u));
     return b.fen();
   },
-  go(ply) {
+  // Шаг вперёд звучит как сам ход, но тише; остальное листание – короткий щелчок
+  go(ply, level = .55) {
+    const s = this.session, old = this.variation.length ? -1 : this.ply;
     this.variation = [];
-    this.ply = this.session ? Math.max(0, Math.min(this.session.moves.length, ply)) : 0;
+    this.ply = s ? Math.max(0, Math.min(s.moves.length, ply)) : 0;
+    if (s && old >= 0 && this.ply === old + 1) moveSound(s.fens[old], s.moves[old], level);
+    else if (this.ply !== old) sound.play('nav');
     this.refresh();
   },
   play(uci) {
     const s = this.session;
-    if (s && !this.variation.length && s.moves[this.ply] === uci) return this.go(this.ply + 1);
+    if (s && !this.variation.length && s.moves[this.ply] === uci) return this.go(this.ply + 1, 1);
+    moveSound(this.fen(), uci);
     this.variation.push(uci);
     this.tab = 'review';
     this.refresh();
@@ -415,14 +485,20 @@ const analysis = {
     if (!s) {
       const name = openings.name(this.fen());
       box.innerHTML = `<h2>${name ? `${esc(name.eco)} · ${esc(name.name)}` : 'Свободная доска'}</h2><p class="muted small">Делайте ходы за обе стороны или откройте партию в разделе «Партии».</p>
-        <div class="row"><button data-a="start" class="primary" ${this.variation.length ? '' : 'disabled'}>Анализировать ходы</button><button data-a="clear">Сбросить</button></div>`;
+        <div class="row"><button data-a="${settings.mode}" class="primary" ${this.variation.length ? '' : 'disabled'}>Анализировать ходы</button><button data-a="clear">Сбросить</button></div>`;
       return;
     }
-    const g = s.game, done = s.fens.length - s.missing.length, all = s.fens.length, name = this.ply ? s.theory.names[this.ply - 1] : null;
-    box.innerHTML = `<h2>${name ? `${esc(name.eco)} · ${esc(name.name)}` : `${esc(g.result)} · ${esc(g.date)}`}</h2>
-      <p class="muted small" id="status-text">${this.running ? 'Анализирую…' : done === all ? `Анализ завершён, глубина до ${g.depth || '–'}.` : done ? `Готово ${done} из ${all} позиций.` : 'Партия ещё не проанализирована.'}${this.running && this.batch.length ? ` В очереди партий: ${this.batch.length}.` : ''}</p>
-      ${this.running || (done && done < all) ? `<progress max="${all}" value="${done}"></progress>` : ''}
-      <div class="row wrap" style="margin-top:6px">${this.running ? '<button data-a="stop">Стоп</button>' : done < all ? `<button data-a="start" class="primary">${done ? 'Продолжить' : 'Анализировать'}</button>` : ''}
+    const g = s.game, done = s.fens.length - s.missing.length, all = s.fens.length, name = this.ply ? s.theory.names[this.ply - 1] : null, d = s.depths;
+    const unfinished = g.want === 'deep' ? s.todo('deep').length < all && (s.mode !== 'deep' || (settings.critical && !g.checked)) : done > 0 && done < all;
+    const text = this.running ? 'Анализирую…' : done === all ? `${s.mode === 'deep' ? 'Глубокий анализ завершён' : 'Быстрый анализ завершён'}. Обычная глубина ${d.usual}${d.checked ? `, перепроверено позиций: ${d.checked}` : ''}.`
+      : done ? `Готово ${done} из ${all} позиций.` : 'Партия ещё не проанализирована.';
+    const go = (mode, label, main) => `<button data-a="${mode}" class="${main ? 'primary' : ''}">${label}</button>`;
+    const buttons = this.running ? '<button data-a="stop">Стоп</button>' : unfinished ? go(g.want || 'quick', 'Продолжить', true) : done < all ? go('quick', 'Быстрый анализ', settings.mode === 'quick') + go('deep', 'Глубокий анализ', settings.mode === 'deep')
+      : s.mode === 'quick' ? go('deep', 'Глубокий анализ', false) : '';
+    box.innerHTML = `<h2>${name ? `${esc(name.eco)} · ${esc(name.name)}` : `${esc(g.result)} · ${esc(g.date)}`}</h2>${this.running ? `<p style="margin:0"><b>${this.title}</b></p>` : ''}
+      <p class="muted small" id="status-text">${text}${this.running && this.batch.length ? ` В очереди партий: ${this.batch.length}.` : ''}</p>
+      ${this.running ? `<progress max="${this.count[1]}" value="${this.count[0]}"></progress>` : ''}
+      <div class="row wrap" style="margin-top:6px">${buttons}
         <button data-a="color">Я: ${{ white: 'белые', black: 'чёрные' }[g.color] || 'не указано'}</button>
         ${this.running ? '' : '<button data-a="share">Поделиться</button><button data-a="clear">Новая доска</button><button data-a="remove" class="danger">Удалить</button>'}</div>`;
   },
@@ -464,7 +540,8 @@ const analysis = {
         <dl><dt>Оценка</dt><dd>${chip(r.evalBefore)} → ${chip(r.evalAfter)}</dd><dt>Потеря</dt><dd>${(r.cpLoss / 100).toFixed(2)} пешки, ${r.winLoss.toFixed(1)}% шансов</dd>
         <dt>Варианты до хода</dt><dd>${s.positions[r.ply].lines.map(l => `${esc(sanOf(prev, l.move))} (${evalText(l.eval)})`).join(', ') || '–'}</dd>
         <dt>Теория</dt><dd>${r.isBook ? `теоретический ход; оценка движка – ${q.en}` : 'вне теории'}</dd></dl>
-        ${r.best && s.moves[r.ply] !== r.best ? `<button data-best="${r.best}" style="margin-top:10px">Показать лучший: ${esc(sanOf(prev, r.best))}</button>` : ''}`;
+        <div class="row wrap" style="margin-top:10px">${r.best && s.moves[r.ply] !== r.best ? `<button data-best="${r.best}">Показать лучший: ${esc(sanOf(prev, r.best))}</button>` : ''}${this.running ? '' : '<button data-recheck="1">Перепроверить ход</button>'}</div>
+        <p class="muted small" style="margin:8px 0 0">Глубина ${s.positions[r.ply].depth}${s.positions[r.ply].checked ? ', ход перепроверен' : ''}.</p>`;
     } else if (this.variation.length) {
       main = `<h2>${s ? 'Свой вариант' : 'Ходы'}</h2><p>${esc(sanLine(s ? s.fens[this.ply] : START, this.variation, 300))}</p>${s ? '<button data-leave="1">Вернуться к партии</button>' : ''}`;
     } else if (s) main = this.ply ? `<b>${esc(s.label(this.ply - 1))}</b><p class="muted">Ход ещё не оценён.</p>` : '<p class="muted" style="margin:0">Начальная позиция. Нажимайте › или выберите ход.</p>';
@@ -473,14 +550,35 @@ const analysis = {
     const theory = rows.length || left ? `<div class="card">${left ? '<p><b>Здесь партия вышла из известной теории.</b></p>' : ''}${rows.length ? `<h2>Популярные продолжения</h2><p style="margin:0">${rows.map(m => `${esc(m.san)} ${pct(m.share)} <span class="muted">(${m.games})</span>`).join(', ')}</p>` : ''}</div>` : '';
     return `${s ? '<div class="strip" id="strip"></div>' : ''}${main ? `<div class="card">${main}</div>` : ''}<div class="card" id="lines"></div>${theory}`;
   },
+  performanceHtml(acc) {
+    const s = this.session;
+    if (s.missing.length) return '<div class="card"><h2>Player Performance</h2><p class="muted" style="margin:0">Уровень игры появится после полного анализа партии.</p></div>';
+    const p = { white: rate(s, true), black: rate(s, false) }, sides = ['white', 'black'];
+    const n = { white: s.counts(true), black: s.counts(false) }, total = c => Object.values(n[c]).reduce((a, v) => a + v, 0);
+    const strong = c => total(c) ? pct(1 - ['good', ...ERRORS].reduce((a, k) => a + (n[c][k] || 0), 0) / total(c)) : '–';
+    const trust = { low: 'низкая', medium: 'средняя', high: 'хорошая' };
+    const head = c => `<div class="perf"><span class="chip ${c === 'black' ? 'black' : ''}">${c === 'white' ? 'White' : 'Black'}</span><div class="ellipsis muted small">${esc(s.game[c])}</div>
+      ${p[c].elo ? `<strong>${p[c].low}–${p[c].high}</strong><span class="small muted">Estimated Elo</span><b>${p[c].level}</b>` : '<strong class="muted">?</strong><span class="small">Недостаточно данных для оценки</span>'}</div>`;
+    const row = (t, f) => `<tr><td>${t}</td>${sides.map(c => `<td>${f(p[c], c)}</td>`).join('')}</tr>`;
+    const phase = k => row(PHASES[k], x => x.phases[k].score === null ? '<span class="muted">мало ходов</span>' : `${x.phases[k].score}%${x.phases[k].errors ? ` <span class="muted small">ошибок: ${x.phases[k].errors}</span>` : ''}`);
+    const few = sides.filter(c => !p[c].elo);
+    return `<div class="card"><h2>Player Performance · уровень игры</h2><div class="two">${sides.map(head).join('')}</div>
+      <table class="perf-table"><tr><th></th><th class="muted small">Белые</th><th class="muted small">Чёрные</th></tr>
+        ${row('Точность', (x, c) => acc[c] === null ? '–' : `${acc[c].toFixed(1)}%`)}${row('Сильных ходов', (x, c) => strong(c))}${row('Средняя потеря', x => x.cpl === null ? '–' : `${(x.cpl / 100).toFixed(2)} пешки`)}
+        ${row('Грубых ошибок', x => x.critical)}${row('Упущенных шансов', x => x.missed)}${row('Надёжность оценки', x => x.elo ? trust[x.trust] : '–')}
+        <tr><th colspan="3" class="muted small" style="padding-top:12px">Качество игры по стадиям</th></tr>${Object.keys(PHASES).map(phase).join('')}
+        ${row('Сильнее всего', x => x.best ? PHASES[x.best] : '–')}${row('Слабее всего', x => x.worst ? PHASES[x.worst] : '–')}</table>
+      ${few.length ? `<p class="small" style="margin:10px 0 0">${few.map(c => `${c === 'white' ? 'Белые' : 'Чёрные'}: ходов, по которым видна сила игры, – ${p[c].moves}, нужно от ${MIN_MOVES}`).join('. ')}. Теория, вынужденные ходы и уже решённые позиции не считаются, поэтому рейтинг не показан.</p>` : ''}
+      <p class="muted small" style="margin:10px 0 0">Это примерная оценка ходов только в этой партии, а не подтверждённый рейтинг Chess.com или FIDE. Формула подобрана по 1200 партиям Lichess с известными рейтингами; по одной партии она обычно ошибается примерно на ${TYPICAL_ERROR} пунктов. На Chess.com цифры чаще ниже, чем на Lichess.</p></div>`;
+  },
   reportHtml() {
     const s = this.session, g = s.game, t = s.theory, acc = s.accuracy(), w = s.counts(true), b = s.counts(false);
     const worst = Object.values(s.reports).sort((x, y) => y.winLoss - x.winLoss)[0], exit = t.last + 1;
     const tile = (title, a, n) => `<div class="card tile"><span class="muted">${title}</span><strong>${a === null ? '–' : `${a.toFixed(1)}%`}</strong><p class="muted small">${a === null ? 'после анализа' : grade(a)}</p>${catBar(n)}</div>`;
-    return `<div class="two">${tile('Точность белых', acc.white, w)}${tile('Точность чёрных', acc.black, b)}</div>
+    return `<div class="two">${tile('Точность белых', acc.white, w)}${tile('Точность чёрных', acc.black, b)}</div>${this.performanceHtml(acc)}
       <div class="card"><table class="cats"><tr><th></th><th class="muted small">Белые</th><th></th><th class="muted small">Чёрные</th></tr>
         ${CATEGORIES.map(c => `<tr title="${c.about}"><td><b>${c.en}</b><br><span class="muted small">${c.ru}</span></td><td class="n" style="color:${c.color}">${w[c.key] || 0}</td><td>${badge(c.key)}</td><td class="n" style="color:${c.color}">${b[c.key] || 0}</td></tr>`).join('')}</table></div>
-      <div class="card"><dl style="margin:0"><dt>Результат</dt><dd>${esc(g.result)}</dd><dt>Дата</dt><dd>${esc(g.date || '–')}</dd><dt>Ходов</dt><dd>${Math.ceil(s.moves.length / 2)}</dd><dt>Дебют</dt><dd>${esc(`${t.eco} ${t.opening}`.trim() || '–')}</dd>
+      <div class="card"><dl style="margin:0"><dt>Режим</dt><dd>${s.mode ? `${MODES[s.mode]}, глубина ${s.depths.usual}${s.depths.checked ? `, перепроверено позиций: ${s.depths.checked}` : ''}` : 'анализ не завершён'}</dd><dt>Результат</dt><dd>${esc(g.result)}</dd><dt>Дата</dt><dd>${esc(g.date || '–')}</dd><dt>Ходов</dt><dd>${Math.ceil(s.moves.length / 2)}</dd><dt>Дебют</dt><dd>${esc(`${t.eco} ${t.opening}`.trim() || '–')}</dd>
         <dt>Теория</dt><dd>ходов: ${t.count}${t.last >= 0 ? `, последний ${esc(s.label(t.last))}` : ''}</dd><dt>Выход из теории</dt><dd>${exit < s.moves.length ? esc(s.label(exit)) : 'не было'}</dd>
         ${worst?.winLoss >= 5 ? `<dt>Главная ошибка</dt><dd>${esc(s.label(worst.ply))} (−${worst.winLoss.toFixed(0)}% шансов)</dd>` : ''}</dl></div>`;
   },
@@ -494,22 +592,83 @@ const explorer = {
   init() {
     $('#view-openings').innerHTML = `<h1>Дебюты</h1><div class="split"><div><div id="ex-board"></div>
       <div class="controls"><button data-x="reset" aria-label="В начало">«</button><button data-x="back" aria-label="Назад">‹</button><button data-x="flip" aria-label="Перевернуть доску">⇅</button></div></div>
-      <div><div class="card" id="ex-info"></div><div class="card" id="ex-moves"></div><p class="muted small">Статистика: ${openings.games.toLocaleString('ru')} партий турнирных трансляций Lichess, сентябрь–ноябрь 2026.</p></div></div>`;
-    this.board = new Board($('#ex-board'), { settings, onMove: u => { this.path.push(u); this.render(true); } });
+      <div><div class="card" id="ex-info"></div><div class="card" id="ex-moves"></div><div class="card" id="ex-mine"></div><p class="muted small">Статистика: ${openings.games.toLocaleString('ru')} партий турнирных трансляций Lichess, сентябрь–ноябрь 2026.</p></div></div>`;
+    this.board = new Board($('#ex-board'), { settings, onEvent: e => sound.play(e), onMove: u => { this.step(u); this.render(true); } });
     $('#view-openings').onclick = e => {
       const b = e.target.closest('button');
       if (!b) return;
-      if (b.dataset.uci) this.path.push(b.dataset.uci);
-      else if (b.dataset.x === 'back') this.path.pop();
-      else if (b.dataset.x === 'reset') this.path = [];
+      if (b.dataset.id) { analysis.batch = []; analysis.open(b.dataset.id); return; }
+      if (b.dataset.x === 'login') { show('settings'); return; }
+      if (b.dataset.x === 'keep') { this.bookmark(); return; }
+      if (b.dataset.line) { this.path = [...(settings.lines[+b.dataset.line]?.path || [])]; sound.play('nav'); this.render(true); return; }
+      if (b.dataset.uci) this.step(b.dataset.uci);
+      else if (b.dataset.x === 'back') { if (this.path.pop()) sound.play('nav'); } else if (b.dataset.x === 'reset') { if (this.path.length) sound.play('nav'); this.path = []; }
       else if (b.dataset.x === 'flip') { this.board.flip(); return; } else return;
       this.render(true);
     };
+  },
+  // ---------- После входа: свои партии в позиции и сохранённые дебюты ----------
+  known: new Map(), seen: new Set(),
+  async collect() {
+    if (!cloud.session || this.collecting) return;
+    this.collecting = true;
+    const list = (await store.all()).filter(g => g.color && outcome(g) && g.startFen === START);
+    const now = new Set(list.map(g => `${g.id}/${g.color}`));
+    if ([...this.seen].some(k => !now.has(k))) { this.known.clear(); this.seen.clear(); }  // партию удалили или сменили цвет
+    let n = 0;
+    for (const g of list) {
+      if (this.seen.has(`${g.id}/${g.color}`)) continue;
+      this.seen.add(`${g.id}/${g.color}`);
+      const b = new Chess(), result = outcome(g);
+      for (const u of g.moves.slice(0, 30)) {
+        const k = keyOf(b.fen()), moves = this.known.get(k) || {}, m = moves[u] ||= { win: 0, draw: 0, loss: 0, ids: [] };
+        this.known.set(k, moves);
+        m[result]++;
+        m.ids.push(g.id);
+        if (!tryMove(b, u)) break;
+      }
+      if (++n % 15 === 0) await new Promise(r => setTimeout(r));
+    }
+    this.collecting = false;
+    if (n && view === 'openings') this.mine();
+  },
+  bookmark() {
+    const path = this.path.join(' '), i = settings.lines.findIndex(l => l.path.join(' ') === path);
+    if (i >= 0) settings.lines.splice(i, 1);
+    else settings.lines.push({ name: this.title || sanLine(START, this.path, 6), path: [...this.path] });
+    save();
+    this.mine();
+  },
+  async mine() {
+    const box = $('#ex-mine');
+    box.hidden = !cloud.enabled;
+    if (!cloud.session) { box.innerHTML = '<h2>Мои партии и дебюты</h2><p class="muted small">После бесплатного входа здесь видно, как вы сами играли эту позицию, и можно сохранять дебюты.</p><button data-x="login">Войти</button>'; return; }
+    const b = new Chess();
+    this.path.forEach(u => tryMove(b, u));
+    const fen = b.fen(), rows = Object.entries(this.known.get(keyOf(fen)) || {}).map(([uci, r]) => ({ uci, ...r, games: r.win + r.draw + r.loss })).sort((x, y) => y.games - x.games);
+    const total = rows.reduce((a, r) => a + r.games, 0), saved = settings.lines.some(l => l.path.join(' ') === this.path.join(' '));
+    const bar = r => `<span class="bar">${[['win', '#81B64C'], ['draw', '#9AA0A7'], ['loss', '#D9553F']].map(([k, c]) => `<i style="flex:${r[k]};background:${c}"></i>`).join('')}</span>`;
+    const ids = [...new Set(rows.flatMap(r => r.ids))].slice(-3), games = (await Promise.all(ids.map(id => store.get(id)))).filter(Boolean);
+    if (fen !== $('#ex-board').dataset.fen) return;  // пока читали партии, позиция сменилась
+    box.innerHTML = `<h2>Мои партии в этой позиции${total ? `: ${total}` : ''}</h2>${total ? rows.map(r => `<button class="cont" data-uci="${r.uci}"><b>${esc(sanOf(fen, r.uci))}</b><span class="small">${r.games}</span><span>${bar(r)}<span class="small muted">побед ${r.win}, ничьих ${r.draw}, поражений ${r.loss}</span></span></button>`).join('')
+      + games.map(g => `<button class="item" data-id="${esc(g.id)}"><span class="res ${outcome(g)}"></span><span class="grow ellipsis">${players(g)}</span><span class="muted small">${esc(g.date)}</span></button>`).join('') : '<p class="muted small">Вы ещё не играли эту позицию. Считаются партии, где указан ваш цвет.</p>'}
+      <h2 style="margin-top:14px">Мои дебюты</h2>${settings.lines.map((l, i) => `<button class="item" data-line="${i}"><span class="grow ellipsis">${esc(l.name)}</span></button>`).join('') || '<p class="muted small">Пока ничего не сохранено.</p>'}
+      ${this.path.length ? `<button data-x="keep" style="margin-top:8px">${saved ? 'Убрать из моих дебютов' : 'Сохранить этот дебют'}</button>` : ''}`;
+  },
+  step(uci) {
+    const b = new Chess();
+    this.path.forEach(u => tryMove(b, u));
+    moveSound(b.fen(), uci);
+    this.path.push(uci);
   },
   render(animate = false) {
     const b = new Chess();
     let name = null;
     for (const u of this.path) { tryMove(b, u); name = openings.name(b.fen()) || name; }
+    this.title = name?.name;
+    $('#ex-board').dataset.fen = b.fen();
+    this.mine();
+    this.collect();
     const fen = b.fen(), rows = openings.continuations(fen), total = rows.reduce((a, r) => a + r.games, 0);
     this.board.set(fen, this.path.at(-1) || null, null, animate);
     const sum = { games: total, white: 0, draws: 0, black: 0 };
@@ -529,6 +688,30 @@ const explorer = {
 };
 
 // ==================== Статистика ====================
+const averageElo = list => {
+  const e = list.map(g => g.summary.perf?.[g.color]?.[0]).filter(Boolean);
+  return e.length ? Math.round(e.reduce((a, v) => a + v, 0) / e.length / 10) * 10 : '–';
+};
+// Числа для профиля: по всем партиям на этом устройстве
+async function numbers() {
+  const all = await store.all(), done = all.filter(g => g.summary?.complete), mine = done.filter(g => g.color), names = {};
+  const acc = mine.map(g => g.summary.accuracy[g.color]).filter(v => v !== null), res = k => all.filter(g => outcome(g) === k).length;
+  mine.forEach(g => { const o = g.summary.opening?.split(':')[0]; if (o) names[o] = (names[o] || 0) + 1; });
+  return { done: done.length, deep: done.filter(g => g.summary.mode === 'deep').length, accuracy: acc.length ? `${(acc.reduce((a, v) => a + v, 0) / acc.length).toFixed(1)}%` : '–', elo: averageElo(mine),
+    win: res('win'), draw: res('draw'), loss: res('loss'), opening: Object.entries(names).sort((a, b) => b[1] - a[1])[0]?.[0] };
+}
+// Партии, разобранные до появления оценки уровня, досчитываются без движка
+async function upgrade() {
+  for (const { id, summary } of await store.all()) {
+    if (!summary?.complete || summary.perf) continue;
+    await new Promise(r => setTimeout(r, 60));
+    if (analysis.running) return;
+    const g = await store.get(id);
+    if (!g || analysis.session?.game.id === id) continue;
+    g.summary = summarize(new Session(g, openings));
+    await store.put(g);
+  }
+}
 const stats = {
   color: '', since: '', until: '',
   init() {
@@ -557,7 +740,7 @@ const stats = {
       <div class="row" style="margin-top:8px"><label class="grow small muted">С<input type="date" name="since" value="${this.since}"></label><label class="grow small muted">По<input type="date" name="until" value="${this.until}"></label></div></div>`
       + (!n ? '<p class="muted">Пока нет данных. Сюда входят проанализированные партии, у которых указано, каким цветом вы играли.</p>' : `
       <div class="two" style="margin-bottom:12px">${tile('Партий', n)}${tile('Средняя точность', accs.length ? `${(accs.reduce((a, g) => a + acc(g), 0) / accs.length).toFixed(1)}%` : '–')}
-        ${tile('Ошибок за партию', (ERRORS.reduce((a, k) => a + (counts[k] || 0), 0) / n).toFixed(1))}${tile('Зевков за партию', ((counts.blunder || 0) / n).toFixed(1))}</div>
+        ${tile('Ошибок за партию', (ERRORS.reduce((a, k) => a + (counts[k] || 0), 0) / n).toFixed(1))}${tile('Зевков за партию', ((counts.blunder || 0) / n).toFixed(1))}${tile('Средний уровень игры', averageElo(list))}${tile('Упущенных шансов', ((counts.miss || 0) / n).toFixed(1))}</div>
       <div class="card">Победы <b>${res('win')}</b> · ничьи <b>${res('draw')}</b> · поражения <b>${res('loss')}</b></div>
       <div class="card"><h2>Точность по партиям</h2><svg viewBox="0 0 300 100" style="width:100%;display:block">${[0, 50, 100].map(v => `<line x2="300" y1="${y(v)}" y2="${y(v)}" stroke="#454B52" stroke-width=".5"/><text x="0" y="${v === 100 ? 11 : y(v) - 1.5}" font-size="7" fill="#A3A9B0">${v}%</text>`).join('')}
         <polyline fill="none" stroke="#81B64C" stroke-width="1.500" points="${accs.map((g, i) => `${x(i)},${y(acc(g))}`).join(' ')}"/>${accs.map((g, i) => `<circle cx="${x(i)}" cy="${y(acc(g))}" r="2" fill="#81B64C"/>`).join('')}</svg></div>
@@ -574,12 +757,16 @@ const options = {
     box.onchange = e => {
       const { name, type, checked, value } = e.target;
       if (!(name in DEFAULTS)) return;
-      settings[name] = type === 'checkbox' ? checked : name === 'theme' ? value : name === 'nicks' ? value.split(',').map(s => s.trim()).filter(Boolean) : +value;
+      settings[name] = type === 'checkbox' ? checked : TEXT.includes(name) ? value : name === 'nicks' ? value.split(',').map(s => s.trim()).filter(Boolean) : +value;
       save();
-      analysis.cache.clear();
+      if (['depth', 'time', 'multipv'].includes(name)) analysis.cache.clear();
+      if (name === 'sound') $('#sound-more').hidden = !checked;
+      if (['sound', 'volume', 'volMoves', 'soundTheme'].includes(name)) sound.play('move');
+      if (name === 'volEvents') sound.play('check');
     };
     box.onclick = async e => {
-      const a = e.target.closest('button')?.dataset.a;
+      const a = e.target.closest('button')?.dataset.a, demo = e.target.closest('button')?.dataset.sound;
+      if (demo) sound.play(demo);
       if (a === 'backup') {
         const blob = new Blob([JSON.stringify({ app: 'chess-insight', version: 1, games: await store.all() })], { type: 'application/json' });
         const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `chess-insight-${new Date().toISOString().slice(0, 10)}.json` });
@@ -597,16 +784,23 @@ const options = {
   render() {
     const pick = (name, list) => `<select name="${name}">${list.map(([v, t]) => `<option value="${v}" ${String(settings[name]) === String(v) ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
     const check = (name, t) => `<label class="check"><input type="checkbox" name="${name}" ${settings[name] ? 'checked' : ''}>${t}</label>`;
+    const range = (name, t) => `<label class="range"><span>${t}</span><input type="range" name="${name}" min="0" max="100" step="5" value="${settings[name]}"></label>`;
+    const times = [[0.5, '0,5 с'], [1, '1 с'], [1.5, '1,5 с'], [2, '2 с'], [3, '3 с'], [4, '4 с'], [5, '5 с'], [8, '8 с'], [10, '10 с'], [20, '20 с']], lines = [[2, '2'], [3, '3'], [4, '4'], [5, '5']];
     const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
     $('#view-settings').innerHTML = `<h1>Настройки</h1>
       ${account.html()}${installed ? '' : '<div class="card"><h2>Установить на телефон</h2><p style="margin:0">iPhone: откройте страницу в Safari, нажмите «Поделиться» и выберите «На экран „Домой“». После этого приложение работает и без интернета, а Safari не удалит ваши партии.</p></div>'}
-      <div class="card"><h2>Stockfish</h2><label>Глубина${pick('depth', [[12, '12 – быстро'], [14, '14'], [16, '16 – обычная'], [18, '18'], [20, '20 – медленно'], [22, '22']])}</label>
-        <label style="margin-top:8px">Максимум на позицию${pick('time', [[0.5, '0,5 с'], [1, '1 с'], [1.5, '1,5 с'], [3, '3 с'], [5, '5 с'], [10, '10 с']])}</label>
-        <label style="margin-top:8px">Вариантов${pick('multipv', [[2, '2'], [3, '3'], [4, '4'], [5, '5']])}</label>${check('live', 'Считать позицию на доске автоматически')}<p class="muted small" style="margin:0">Действует для новых анализов.</p></div>
+      <div class="card"><h2>Stockfish</h2><label>Новые партии разбирать режимом${pick('mode', Object.entries(MODES))}</label>
+        <h3>Быстрый анализ</h3><div class="three"><label>Глубина${pick('depth', [12, 14, 16, 18, 20, 22].map(v => [v, v]))}</label><label>На позицию${pick('time', times)}</label><label>Вариантов${pick('multipv', lines)}</label></div>
+        <h3>Глубокий анализ</h3><div class="three"><label>Глубина${pick('deepDepth', [18, 20, 22, 24, 26, 30].map(v => [v, v]))}</label><label>На позицию${pick('deepTime', times)}</label><label>Вариантов${pick('deepMultipv', lines)}</label></div>
+        ${check('critical', 'Перепроверять критические позиции')}<p class="muted small">Спорные ходы считаются второй раз: на 4 полухода глубже и в 2,5 раза дольше.</p>
+        ${check('live', 'Считать позицию на доске автоматически')}<p class="muted small" style="margin:0">Расчёт останавливается на заданной глубине или по времени, что наступит раньше. Действует для новых анализов.</p></div>
+      <div class="card"><h2>Звуки</h2>${check('sound', 'Включить звуки')}<div id="sound-more" ${settings.sound ? '' : 'hidden'}>${range('volume', 'Общая громкость')}${range('volMoves', 'Ходы')}${range('volEvents', 'Особые события')}
+        <label style="margin:8px 0">Звуковая тема${pick('soundTheme', Object.keys(SOUND_THEMES).map(t => [t, t]))}</label>
+        <p class="muted small">Особые события: шах, мат, превращение, ничья, недопустимый ход. Нажмите, чтобы послушать:</p><div class="row wrap demo">${Object.entries(SOUNDS).map(([k, t]) => `<button data-sound="${k}">${t}</button>`).join('')}</div></div></div>
       <div class="card"><h2>Доска</h2>${pick('theme', Object.keys(THEMES).map(t => [t, t]))}${check('arrows', 'Стрелки лучших ходов')}${check('legal', 'Подсветка возможных ходов')}${check('coords', 'Координаты')}${check('animate', 'Анимация')}</div>
       <div class="card"><h2>Мои ники</h2><input name="nicks" value="${esc(settings.nicks.join(', '))}" placeholder="Через запятую" autocapitalize="none" autocorrect="off"></div>
       <div class="card"><h2>Данные</h2><p class="muted small">Без аккаунта партии хранятся только на этом устройстве. Сделайте копию перед сменой телефона.</p><div class="row wrap"><button data-a="backup">Сохранить копию</button><button data-a="restore">Восстановить</button></div><input id="restore" type="file" accept=".json,application/json" hidden></div>
-      <div class="card small muted"><h2>О приложении</h2>Chess Insight 1.1. Не связано с Chess.com и Lichess. Stockfish.js и рисунки фигур – GPL-3.0, chess.js – BSD-2-Clause, дебютные данные – Lichess (CC0 и CC BY-SA 4.0). <a href="LICENSES.txt" style="color:inherit">Лицензии</a> · <a href="privacy.html" style="color:inherit">Какие данные мы храним</a></div>`;
+      <div class="card small muted"><h2>О приложении</h2>Chess Insight 1.2. Не связано с Chess.com и Lichess. Stockfish.js и рисунки фигур – GPL-3.0, chess.js – BSD-2-Clause, дебютные данные – Lichess (CC0 и CC BY-SA 4.0). <a href="LICENSES.txt" style="color:inherit">Лицензии</a> · <a href="privacy.html" style="color:inherit">Какие данные мы храним</a></div>`;
     account.render();
   },
 };
@@ -614,12 +808,14 @@ const options = {
 // ==================== Запуск ====================
 try {
   openings = await Openings.load();
-  account.init({ toast, show }); admin.init({ toast, show });
+  account.init({ toast, show, numbers }); admin.init({ toast, show });
   cloud.isBusy = () => analysis.running;
-  cloud.onGames = () => { if (view === 'games') games.history(); if (view === 'stats') stats.render(); };
+  cloud.onGames = () => { if (view === 'games') games.history(); if (view === 'stats') stats.render(); if (view === 'profile') account.drawProfile(); };
   games.init(); analysis.init(); explorer.init(); stats.init(); options.init();
   show('games');
-  cloud.fromLink().then(text => { if (text) { toast(text); show('settings'); } else cloud.refresh(); }).catch(e => toast(e.message));
+  account.render();
+  setTimeout(() => upgrade().catch(() => {}), 4000);
+  cloud.fromLink().then(text => { if (text) { toast(text); show(cloud.session ? 'profile' : 'settings'); } else cloud.refresh(); }).catch(e => toast(e.message));
   addEventListener('online', () => cloud.refresh());
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (cloud.seenAt || 0) > 60000) { cloud.seenAt = Date.now(); cloud.refresh(); } });
 } catch (e) {
