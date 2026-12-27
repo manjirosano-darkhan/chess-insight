@@ -2,7 +2,7 @@ Chess Insight (web). Copyright (C) 2026 Chess Insight authors. License: GPL-3.0 
 
 Stockfish.js 19.0.2 - GPL-3.0. Source: https://github.com/nmrugg/stockfish.js/tree/v19.0.2
 Stockfish - GPL-3.0. Source: https://github.com/official-stockfish/Stockfish
-Chess pieces by Colin M.L. Burnett, via python-chess - GPL-3.0. https://github.com/niklasf/python-chess
+Chess pieces by Colin M.L. Burnett, via python-chess - GPL-3.0. Modified in 2026: shading, outlines and details added. https://github.com/niklasf/python-chess
 Opening names: lichess-org/chess-openings - CC0.
 Opening statistics: derived from Lichess broadcast games, database.lichess.org - CC BY-SA 4.0.
 

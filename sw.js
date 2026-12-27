@@ -1,7 +1,7 @@
 // Работа без интернета. При каждом выпуске новой версии меняйте VERSION.
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = `chess-insight-${VERSION}`;
-const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'LICENSES.txt', 'privacy.html', 'js/app.js', 'js/account.js', 'js/cloud.js', 'js/config.js', 'js/board.js', 'js/core.js', 'js/engine.js', 'js/games.js', 'js/openings.js',
+const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'LICENSES.txt', 'privacy.html', 'js/app.js', 'js/account.js', 'js/cloud.js', 'js/config.js', 'js/board.js', 'js/core.js', 'js/engine.js', 'js/games.js', 'js/openings.js', 'js/performance.js', 'js/sound.js',
   'lib/chess.js', 'data/openings.json', 'engine/stockfish-19-lite-single.js', 'engine/stockfish-19-lite-single.wasm',
   'icons/icon-180.png', 'icons/icon-192.png', ...['w', 'b'].flatMap(c => [...'KQRBNP'].map(p => `pieces/${c}${p}.svg`))];
 
